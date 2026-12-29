@@ -1,0 +1,32 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "chats": {
+      "$roomId": {
+        ".read": "auth != null && auth.token.email_verified == true && ($roomId.contains(auth.uid) || $roomId.beginsWith('feedback_') || auth.token.email == 'lwu100158@gmail.com' || auth.token.email == 'yifan.liu0808@gmail.com' || auth.token.email == 'admin@happi.com' || auth.token.email == 'admin@lifeora.com')",
+        ".write": "auth != null && auth.token.email_verified == true && ($roomId.contains(auth.uid) || $roomId.beginsWith('feedback_') || auth.token.email == 'lwu100158@gmail.com' || auth.token.email == 'yifan.liu0808@gmail.com' || auth.token.email == 'admin@happi.com' || auth.token.email == 'admin@lifeora.com')",
+        "messages": {
+          ".indexOn": ["createdAt"]
+        }
+      }
+    },
+    "user_chats": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified == true && ($uid === auth.uid || $uid === 'google_' + auth.uid)",
+        ".write": "auth != null && auth.token.email_verified == true && ($uid === auth.uid || $uid === 'google_' + auth.uid)",
+        "$otherId": {
+          "lastMessage": {
+            ".write": "auth != null && auth.token.email_verified == true && ($uid === auth.uid || $uid === 'google_' + auth.uid || $otherId === auth.uid || $otherId === 'google_' + auth.uid)"
+          }
+        }
+      }
+    },
+    "device_auth_requests": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified == true && ($uid === auth.uid || $uid === 'google_' + auth.uid)",
+        ".write": "auth != null && auth.token.email_verified == true && ($uid === auth.uid || $uid === 'google_' + auth.uid)"
+      }
+    }
+  }
+}

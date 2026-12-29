@@ -1,0 +1,59 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'lwu100158@gmail.com' ||
+        request.auth.token.email == 'yifan.liu0808@gmail.com' ||
+        request.auth.token.email == 'admin@happi.com' ||
+        request.auth.token.email == 'admin@lifeora.com'
+      );
+    }
+
+    // 貼文影片（Free 25MB / Plus 50MB，規則上限 50MB）
+    match /posts/videos/{userId}/{fileName} {
+      allow read: if isVerified();
+      allow create, update: if isOwner(userId)
+        && request.resource.size > 0
+        && request.resource.size <= 50 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*');
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    // 貼文附件（Free 25MB / Plus 50MB，規則上限 50MB）
+    match /posts/attachments/{userId}/{fileName} {
+      allow read: if isVerified();
+      allow create, update: if isOwner(userId)
+        && request.resource.size > 0
+        && request.resource.size <= 50 * 1024 * 1024;
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    // 私訊聊天室附件（Free 1MB / Plus 26MB，規則上限 26MB）
+    match /chat/attachments/{userId}/{fileName} {
+      allow read: if isVerified();
+      allow create, update: if isOwner(userId)
+        && request.resource.size > 0
+        && request.resource.size <= 26 * 1024 * 1024;
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    // 其他未定義路徑一律拒絕
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

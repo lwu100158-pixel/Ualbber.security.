@@ -1,0 +1,370 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'lwu100158@gmail.com' ||
+        request.auth.token.email == 'yifan.liu0808@gmail.com' ||
+        request.auth.token.email == 'admin@happi.com' ||
+        request.auth.token.email == 'admin@lifeora.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isProtectedAdminUserDoc(data) {
+      return data.get('isAdmin', false) == true || (
+        data.get('email', '') is string &&
+        data.get('email', '').lower() in [
+          'lwu100158@gmail.com',
+          'yifan.liu0808@gmail.com',
+          'admin@happi.com',
+          'admin@lifeora.com'
+        ]
+      );
+    }
+
+    function isMatchedUid(id) {
+      return isVerified() && (
+        id == request.auth.uid ||
+        id == ('google_' + request.auth.uid)
+      );
+    }
+
+    function isUserDocOwner(userId) {
+      return isMatchedUid(userId) || (
+        isVerified() &&
+        resource != null &&
+        resource.data.get('email', '') is string &&
+        request.auth.token.email is string &&
+        resource.data.get('email', '').lower() == request.auth.token.email.lower()
+      );
+    }
+
+    function isPageOwner(pageId) {
+      return isVerified() &&
+        pageId is string &&
+        pageId.size() > 0 &&
+        exists(/databases/$(database)/documents/pages/$(pageId)) &&
+        isMatchedUid(get(/databases/$(database)/documents/pages/$(pageId)).data.ownerId);
+    }
+
+    function userDocIsPlus(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.get('isPlus', false) == true;
+    }
+
+    function isValidUser(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.username is string && data.username.size() <= 100 &&
+        data.name is string && data.name.size() <= 100 &&
+        (!('isAdmin' in data) || data.isAdmin == false || isAdmin()) &&
+        (!('isPlus' in data) || data.isPlus is bool) &&
+        (!('plusPlan' in data) || (data.plusPlan is string && data.plusPlan.size() <= 32)) &&
+        (!('plusSubscribedAt' in data) || (data.plusSubscribedAt is string && data.plusSubscribedAt.size() <= 64)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('friends' in data) || (data.friends is list && data.friends.size() <= 1000)) &&
+        (!('sentFriendRequests' in data) || (data.sentFriendRequests is list && data.sentFriendRequests.size() <= 500)) &&
+        (!('receivedFriendRequests' in data) || (data.receivedFriendRequests is list && data.receivedFriendRequests.size() <= 500)) &&
+        (!('blockedUserIds' in data) || (data.blockedUserIds is list && data.blockedUserIds.size() <= 500)) &&
+        (!('knownDeviceIds' in data) || (data.knownDeviceIds is list && data.knownDeviceIds.size() <= 100)) &&
+        (!('trustedDevices' in data) || (data.trustedDevices is list && data.trustedDevices.size() <= 50)) &&
+        (!('device2faEnabled' in data) || data.device2faEnabled is bool) &&
+        (!('email2faEnabled' in data) || data.email2faEnabled is bool) &&
+        (!('hasCompletedAccountSetup' in data) || data.hasCompletedAccountSetup is bool);
+    }
+
+    function isValidPost(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.authorId is string && data.authorId.size() > 0 && data.authorId.size() <= 128 &&
+        data.content is string && data.content.size() <= 5000 &&
+        data.isPrivate is bool &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 100)) &&
+        (!('authorHandle' in data) || (data.authorHandle is string && data.authorHandle.size() <= 100)) &&
+        (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 50)) &&
+        (!('likes' in data) || data.likes is number) &&
+        (!('commentsCount' in data) || data.commentsCount is number);
+    }
+
+    function isValidComment(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.postId is string && data.postId.size() > 0 && data.postId.size() <= 128 &&
+        data.content is string && data.content.size() > 0 && data.content.size() <= 1000 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        (!('authorId' in data) || (data.authorId is string && data.authorId.size() <= 128)) &&
+        (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 100)) &&
+        (!('authorHandle' in data) || (data.authorHandle is string && data.authorHandle.size() <= 100));
+    }
+
+    function isValidNotification(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() <= 200 &&
+        data.message is string && data.message.size() <= 1000 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.read is bool;
+    }
+
+    function isValidFeedback(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.content is string && data.content.size() > 0 && data.content.size() <= 3000 &&
+        data.status in ['pending', 'in_progress', 'completed'] &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        (!('isPlus' in data) || data.isPlus is bool) &&
+        (!('priority' in data) || data.priority in ['high', 'normal']);
+    }
+
+    function isValidPage(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 &&
+        data.status in ['pending', 'approved', 'rejected'];
+    }
+
+    function isValidChatMessage(data) {
+      return data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128 &&
+        data.receiverId is string && data.receiverId.size() > 0 && data.receiverId.size() <= 128 &&
+        data.content is string && data.content.size() <= 5000;
+    }
+
+    // Connection test doc
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Admins collection (read-only from client)
+    match /admins/{adminId} {
+      allow read: if isVerified() && (adminId == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && isValidId(userId) && isValidUser(incoming()) &&
+        !('password' in incoming()) && (
+        isAdmin() || (
+          incoming().get('isAdmin', false) == false &&
+          incoming().get('isPlus', false) == false &&
+          incoming().get('plusPlan', 'free') == 'free' &&
+          incoming().get('isBanned', false) == false &&
+          incoming().get('isMuted', false) == false && (
+            isMatchedUid(userId) ||
+            (incoming().get('email', '') is string && request.auth.token.email is string && incoming().get('email', '').lower() == request.auth.token.email.lower())
+          )
+        )
+      );
+      allow update: if isVerified() && isValidId(userId) && isValidUser(incoming()) &&
+        (!('password' in incoming()) || incoming().password == existing().get('password', null)) && (
+        isAdmin() ||
+        (
+          isUserDocOwner(userId) &&
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'isAdmin', 'isPlus', 'plusPlan', 'plusSubscribedAt',
+            'isBanned', 'isMuted', 'bannedUntil', 'mutedUntil', 'banReason', 'muteReason', 'blockHistory'
+          ])
+        ) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['receivedFriendRequests', 'friends', 'sentFriendRequests']) ||
+        (
+          !isUserDocOwner(userId) &&
+          !isProtectedAdminUserDoc(existing()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isMuted', 'muteReason', 'mutedUntil', 'isBanned', 'banReason', 'bannedUntil', 'blockHistory']) &&
+          (incoming().get('isMuted', false) == true || incoming().get('isBanned', false) == true)
+        )
+      );
+      allow delete: if isVerified() && isValidId(userId) && (isUserDocOwner(userId) || isAdmin());
+    }
+
+    // Posts collection
+    match /posts/{postId} {
+      allow read: if isVerified() && (
+        existing().isPrivate == false ||
+        isMatchedUid(existing().authorId) ||
+        (existing().get('isPagePost', false) == true && isPageOwner(existing().get('pageId', ''))) ||
+        isAdmin()
+      );
+      allow create: if isVerified() && isValidId(postId) && isValidPost(incoming()) && (
+        isAdmin() ||
+        (incoming().get('isPagePost', false) == false && isMatchedUid(incoming().authorId)) ||
+        (incoming().get('isPagePost', false) == true && isPageOwner(incoming().get('pageId', '')))
+      );
+      allow update: if isVerified() && isValidId(postId) && isValidPost(incoming()) && (
+        isAdmin() ||
+        isMatchedUid(existing().authorId) ||
+        (existing().get('isPagePost', false) == true && isPageOwner(existing().get('pageId', ''))) ||
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'likes', 'likedByMe', 'likedUserIds', 'reactions', 'userReaction',
+          'savedByMe', 'savedUserIds', 'commentsCount', 'poll'
+        ]) ||
+        (
+          existing().get('isPagePost', false) == false &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['moderation'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(postId) && (
+        isAdmin() ||
+        isMatchedUid(existing().authorId) ||
+        (existing().get('isPagePost', false) == true && isPageOwner(existing().get('pageId', '')))
+      );
+    }
+
+    // Comments collection
+    match /comments/{commentId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && isValidId(commentId) && isValidComment(incoming()) && (
+        isAdmin() ||
+        !('authorId' in incoming()) ||
+        isMatchedUid(incoming().authorId) ||
+        isPageOwner(incoming().authorId)
+      );
+      allow update: if isVerified() && isValidId(commentId) && isValidComment(incoming()) && (
+        isAdmin() ||
+        isMatchedUid(existing().get('authorId', '')) ||
+        isPageOwner(existing().get('authorId', '')) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'likedUserIds', 'reactions'])
+      );
+      allow delete: if isVerified() && isValidId(commentId) && (
+        isAdmin() ||
+        isMatchedUid(existing().get('authorId', '')) ||
+        isPageOwner(existing().get('authorId', ''))
+      );
+    }
+
+    // Notifications collection
+    match /notifications/{notifId} {
+      allow read: if isVerified() && (
+        isMatchedUid(existing().userId) ||
+        existing().userId in ['all', 'admin'] ||
+        isAdmin()
+      );
+      allow create: if isVerified() && isValidId(notifId) && isValidNotification(incoming()) && (
+        isAdmin() ||
+        !(incoming().get('type', '') in ['page_approved', 'page_rejected'])
+      );
+      allow update: if isVerified() && isValidId(notifId) && isValidNotification(incoming()) && (
+        isAdmin() ||
+        isMatchedUid(existing().userId) ||
+        (existing().userId in ['all', 'admin'] && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+      );
+      allow delete: if isVerified() && isValidId(notifId) && (isMatchedUid(existing().userId) || isAdmin());
+    }
+
+    // Feedbacks collection
+    match /feedbacks/{feedbackId} {
+      allow read: if isVerified() && (isMatchedUid(existing().userId) || isAdmin());
+      allow create: if isVerified() && isValidId(feedbackId) && isValidFeedback(incoming()) && (
+        isAdmin() || (
+          isMatchedUid(incoming().userId) &&
+          incoming().status == 'pending' &&
+          !('adminReply' in incoming()) &&
+          (incoming().get('isPlus', false) == false || userDocIsPlus(incoming().userId)) &&
+          (incoming().get('priority', 'normal') == 'normal' || userDocIsPlus(incoming().userId))
+        )
+      );
+      allow update: if isVerified() && isValidId(feedbackId) && isValidFeedback(incoming()) && (
+        isAdmin() || (
+          isMatchedUid(existing().userId) &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'status', 'adminReply', 'isPlus', 'priority'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(feedbackId) && isAdmin();
+    }
+
+    // Fan Pages collection
+    match /pages/{pageId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && isValidId(pageId) && isValidPage(incoming()) && (
+        isAdmin() ||
+        (isMatchedUid(incoming().ownerId) && incoming().status == 'pending')
+      );
+      allow update: if isVerified() && isValidId(pageId) && isValidPage(incoming()) && (
+        isAdmin() ||
+        (
+          isMatchedUid(existing().ownerId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().status == existing().status
+        ) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['followers', 'followerCount', 'checkIns', 'updatedAt'])
+      );
+      allow delete: if isVerified() && isValidId(pageId) && (isMatchedUid(existing().ownerId) || isAdmin());
+    }
+
+    // Chat Messages collection (supports sender, receiver, pinning by participants, editing/deleting by sender)
+    match /chat_messages/{messageId} {
+      allow read: if isVerified() && (
+        isMatchedUid(existing().senderId) ||
+        isMatchedUid(existing().receiverId) ||
+        isAdmin()
+      );
+      allow create: if isVerified() && isValidId(messageId) && isValidChatMessage(incoming()) && (
+        isMatchedUid(incoming().senderId) ||
+        (incoming().senderId == 'system' && isAdmin())
+      );
+      allow update: if isVerified() && isValidId(messageId) && (
+        isMatchedUid(existing().senderId) ||
+        isAdmin() ||
+        (
+          isMatchedUid(existing().receiverId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'pinnedBy'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(messageId) && (
+        isMatchedUid(existing().senderId) ||
+        isAdmin()
+      );
+    }
+
+    // Chat Room Themes & Rooms (participants or admin only)
+    match /chat_room_themes/{roomId} {
+      allow read, write: if isVerified() && isValidId(roomId) && (
+        isAdmin() || roomId.matches('.*' + request.auth.uid + '.*')
+      );
+    }
+
+    match /chat_rooms/{roomId} {
+      allow read, write: if isVerified() && isValidId(roomId) && (
+        isAdmin() || roomId.matches('.*' + request.auth.uid + '.*')
+      );
+    }
+
+    // Chat Templates (admin writes, verified users read)
+    match /chat_templates/{templateId} {
+      allow read: if isVerified();
+      allow create, update, delete: if isAdmin() && isValidId(templateId);
+    }
+
+    // App Config (admin writes, verified users read)
+    match /app_config/{configId} {
+      allow read: if isVerified();
+      allow create, update, delete: if isAdmin() && isValidId(configId);
+    }
+  }
+}

@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "users": {
+      "title": "User",
+      "description": "User profiles and settings",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 100 },
+        "name": { "type": "string", "maxLength": 100 },
+        "avatar": { "type": "string", "maxLength": 100000 },
+        "birthDate": { "type": "string", "maxLength": 32 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "registeredAt": { "type": "string", "maxLength": 64 },
+        "hasCompletedBirthDatePrompt": { "type": "boolean" },
+        "timeLimit": { "type": "object" },
+        "personalization": { "type": "object" },
+        "email": { "type": "string", "maxLength": 200 },
+        "isGuest": { "type": "boolean" },
+        "isAdmin": { "type": "boolean" },
+        "isMuted": { "type": "boolean" },
+        "muteReason": { "type": "string", "maxLength": 500 },
+        "mutedUntil": { "type": "string", "maxLength": 64 },
+        "isBanned": { "type": "boolean" },
+        "banReason": { "type": "string", "maxLength": 500 },
+        "bannedUntil": { "type": "string", "maxLength": 64 },
+        "unbanAppeal": { "type": "object" },
+        "blockHistory": { "type": "array" },
+        "blockedUserIds": { "type": "array" },
+        "friends": { "type": "array" },
+        "sentFriendRequests": { "type": "array" },
+        "receivedFriendRequests": { "type": "array" },
+        "loginAlertEnabled": { "type": "boolean" },
+        "securitySessions": { "type": "array" },
+        "revokedSessionIds": { "type": "array" },
+        "sessionRevokedBefore": { "type": "string", "maxLength": 64 },
+        "knownDeviceIds": { "type": "array" },
+        "trustedDevices": { "type": "array" },
+        "device2faEnabled": { "type": "boolean" },
+        "email2faEnabled": { "type": "boolean" },
+        "hasCompletedAccountSetup": { "type": "boolean" },
+        "isPlus": { "type": "boolean" },
+        "plusPlan": { "type": "string", "enum": ["monthly", "yearly"] },
+        "plusSubscribedAt": { "type": "string", "maxLength": 64 },
+        "aiUsageDate": { "type": "string", "maxLength": 32 },
+        "aiUsageCount": { "type": "number" }
+      },
+      "required": ["id", "username", "name"]
+    },
+    "posts": {
+      "title": "Post",
+      "description": "User posts and moderation status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorAvatar": { "type": "string", "maxLength": 100000 },
+        "authorHandle": { "type": "string", "maxLength": 100 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "hashtags": { "type": "array" },
+        "imageUrl": { "type": "string", "maxLength": 500000 },
+        "videoUrl": { "type": "string", "maxLength": 500000 },
+        "isPrivate": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public", "friends", "private"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "likes": { "type": "number" },
+        "likedByMe": { "type": "boolean" },
+        "savedByMe": { "type": "boolean" },
+        "likedUserIds": { "type": "array" },
+        "savedUserIds": { "type": "array" },
+        "reactions": { "type": "object" },
+        "commentsCount": { "type": "number" },
+        "imageTaggedUserIds": { "type": "array" },
+        "moderation": { "type": "object" }
+      },
+      "required": ["id", "authorId", "content", "createdAt"]
+    },
+    "comments": {
+      "title": "Comment",
+      "description": "Comments on posts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "postId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorAvatar": { "type": "string", "maxLength": 100000 },
+        "authorHandle": { "type": "string", "maxLength": 100 },
+        "content": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "likes": { "type": "number" },
+        "likedUserIds": { "type": "array" },
+        "reactions": { "type": "object" }
+      },
+      "required": ["id", "postId", "content", "createdAt"]
+    },
+    "notifications": {
+      "title": "Notification",
+      "description": "User notifications",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "read": { "type": "boolean" },
+        "postId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "userId", "title", "message", "createdAt"]
+    },
+    "feedbacks": {
+      "title": "Feedback",
+      "description": "User bug reports and feature suggestions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "type": { "type": "string", "enum": ["bug", "feature", "other"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "content", "status", "createdAt"]
+    },
+    "pages": {
+      "title": "Fan Page",
+      "description": "Fan pages and creator clubs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "handle": { "type": "string", "maxLength": 100 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] }
+      },
+      "required": ["id", "name", "ownerId"]
+    },
+    "chat_messages": {
+      "title": "Chat Message",
+      "description": "Direct messages between users",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128 },
+        "receiverId": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "maxLength": 3000 }
+      },
+      "required": ["senderId", "receiverId", "content"]
+    },
+    "chat_rooms": {
+      "title": "Chat Room",
+      "description": "Chat room metadata",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 256 },
+        "theme": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["roomId"]
+    },
+    "chat_room_themes": {
+      "title": "Chat Room Theme Sync",
+      "description": "Real-time chat room themes",
+      "type": "object",
+      "properties": {
+        "theme": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "chat_templates": {
+      "title": "Chat Templates",
+      "description": "Admin chat templates",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "name"]
+    },
+    "app_config": {
+      "title": "App Config",
+      "description": "Application custom settings including membership toggle and custom logo",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "logoUrl": { "type": "string", "maxLength": 2000 },
+        "membershipEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/users" },
+      "description": "User profiles and account settings"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/posts" },
+      "description": "Community and private posts"
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/comments" },
+      "description": "Comments on posts"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/notifications" },
+      "description": "User notifications"
+    },
+    "/feedbacks/{feedbackId}": {
+      "schema": { "$ref": "#/entities/feedbacks" },
+      "description": "User bug reports and feature suggestions"
+    },
+    "/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/pages" },
+      "description": "Fan pages and creator clubs"
+    },
+    "/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/chat_messages" },
+      "description": "Private chat messages"
+    },
+    "/chat_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/chat_rooms" },
+      "description": "Chat room settings"
+    },
+    "/chat_room_themes/{roomId}": {
+      "schema": { "$ref": "#/entities/chat_room_themes" },
+      "description": "Synced chat room themes"
+    },
+    "/chat_templates/{templateId}": {
+      "schema": { "$ref": "#/entities/chat_templates" },
+      "description": "Admin-managed chat theme templates"
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/app_config" },
+      "description": "Global app configuration"
+    }
+  }
+}
