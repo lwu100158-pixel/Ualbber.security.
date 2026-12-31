@@ -1,4 +1,5 @@
 import { Comment, FanPage, PersonalizationProfile, Post, User } from "../types";
+import { getPlanLimits } from "./planConfig";
 
 export const DEFAULT_SPECIFICITY = 50;
 export const DEFAULT_POPULARITY_PREF = 0.5;
@@ -495,7 +496,7 @@ export const rankFeedPosts = ({
     const authorRecord = !post.isPagePost
       ? allUsers.find((u) => u.id === post.authorId)
       : undefined;
-    const plusBoostScore = authorRecord?.isPlus ? 4.5 : 0;
+    const plusBoostScore = getPlanLimits(authorRecord).feedBoost;
 
     const totalScore =
       interestScore +

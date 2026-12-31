@@ -97,7 +97,11 @@ export const ReCaptchaModal: React.FC<ReCaptchaModalProps> = ({
       if (cancelled || mountedSessionRef.current !== sessionId) return;
 
       const resolvedCheckboxKey = (config.checkboxSiteKey || "").trim();
-      if (!resolvedCheckboxKey || !resolvedCheckboxKey.startsWith("6L")) {
+      if (
+        !config.hasCloudApiKey ||
+        !resolvedCheckboxKey ||
+        !resolvedCheckboxKey.startsWith("6L")
+      ) {
         fetchSvgChallenge(
           "已自動切換為安全圖形驗證碼，請輸入下方圖片字元。"
         );
@@ -207,6 +211,8 @@ export const ReCaptchaModal: React.FC<ReCaptchaModalProps> = ({
         const data = await res.json();
         if (res.ok && data?.verified && data?.challengeToken) {
           onVerifySuccess(data.challengeToken);
+        } else if (data?.requireSvgFallback) {
+          fetchSvgChallenge(data?.error || "已自動切換為安全圖形驗證碼，請輸入下方圖片字元。");
         } else {
           setErrorMessage(data?.error || "驗證失敗，請重新勾選再試一次。");
           setCheckboxToken("");

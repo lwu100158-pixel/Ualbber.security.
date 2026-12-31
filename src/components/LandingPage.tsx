@@ -24,6 +24,7 @@ import { HappiLogo } from "./HappiLogo";
 import { User } from "../types";
 import {
   saveUserToFirestore,
+  fetchUserFromFirestore,
   fetchAllUsersFromFirestore,
 } from "../services/firestoreService";
 import {
@@ -60,6 +61,7 @@ import {
   AccountSetupCompletionPayload,
 } from "./AccountSetupWizard";
 import { AccountVerifyPage } from "./AccountVerifyPage";
+import { ensureRtdbConnection } from "../lib/deviceVerification";
 
 interface LandingPageProps {
   onLogin: (
@@ -372,6 +374,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
     skipSecondaryVerify = false
   ) => {
     await fbUser.getIdToken(true);
+    ensureRtdbConnection();
 
     window.localStorage.removeItem(EMAIL_FOR_SIGN_IN_KEY);
     window.history.replaceState({}, document.title, window.location.pathname);
@@ -395,17 +398,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
     );
 
     try {
-      const cloudUsers = (await fetchAllUsersFromFirestore()) || [];
-      const cloudMatch = cloudUsers.find(
-        (u) =>
-          u.id === fbUser.uid ||
-          (u.email && u.email.toLowerCase() === cleanEmail)
-      );
-      if (cloudMatch) {
-        matchedUser = cloudMatch;
+      const ownCloud = await fetchUserFromFirestore(fbUser.uid).catch(() => null);
+      if (ownCloud) {
+        matchedUser = ownCloud;
+      } else {
+        const googleCloud = await fetchUserFromFirestore(`google_${fbUser.uid}`).catch(() => null);
+        if (googleCloud) {
+          matchedUser = googleCloud;
+        }
       }
     } catch (cloudErr) {
-      console.warn("Fetch cloud users after email link sign-in:", cloudErr);
+      console.warn("Fetch cloud user after email link sign-in:", cloudErr);
     }
 
     if (matchedUser) {
@@ -716,24 +719,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
       throw new Error("無法從您的 Google 帳號獲取 Email 資訊！");
     }
 
-    const firestoreUsers = auth.currentUser
-      ? await fetchAllUsersFromFirestore()
-      : [];
+    const ownGoogleCloud = auth.currentUser
+      ? await fetchUserFromFirestore(`google_${googleUser.uid}`).catch(() => null)
+      : null;
+    const ownDirectCloud = !ownGoogleCloud && auth.currentUser
+      ? await fetchUserFromFirestore(googleUser.uid).catch(() => null)
+      : null;
     const localUsers = getRegisteredUsers();
 
-    const allUsersMap = new Map<string, any>();
-    localUsers.forEach((u) => {
-      if (u.id) allUsersMap.set(u.id, u);
-    });
-    firestoreUsers.forEach((u) => {
-      if (u.id) allUsersMap.set(u.id, u);
-    });
-
-    const allUsers = Array.from(allUsersMap.values());
-
-    const existingUser = allUsers.find(
-      (u) => u.email && u.email.toLowerCase().trim() === gEmail
-    );
+    const existingUser =
+      ownGoogleCloud ||
+      ownDirectCloud ||
+      localUsers.find(
+        (u) =>
+          u.id === `google_${googleUser.uid}` ||
+          u.id === googleUser.uid ||
+          (u.email && u.email.toLowerCase().trim() === gEmail)
+      );
 
     if (existingUser) {
       const updatedUser: User = {
@@ -744,9 +746,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
       };
 
       await saveUserToFirestore(updatedUser);
-      const updatedLocalList = allUsers.map((u) =>
-        u.id === updatedUser.id ? updatedUser : u
-      );
+      const updatedLocalList = localUsers.some((u) => u.id === updatedUser.id)
+        ? localUsers.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+        : [...localUsers, updatedUser];
       localStorage.setItem(
         "ualbber_registered_users",
         JSON.stringify(updatedLocalList)
@@ -775,7 +777,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
       setAvatarUrl(newAvatar);
       setPendingSetupUid(newUserId);
       setPendingSetupIsGoogle(true);
-      setSuggestedUsers(allUsers);
+      fetchAllUsersFromFirestore()
+        .then((users) => {
+          if (Array.isArray(users)) setSuggestedUsers(users);
+        })
+        .catch(() => {});
       setShowAuthModal(false);
       setAuthMode("profile_setup");
     }

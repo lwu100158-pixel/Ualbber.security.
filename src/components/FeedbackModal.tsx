@@ -1,10 +1,12 @@
 import React, { useState, useRef, useEffect } from "react";
-import { X, MessageSquarePlus, Image as ImageIcon, Send, CheckCircle2, Clock, AlertCircle, Trash2, History, ChevronRight, Tag, Bug, Lightbulb, MessageCircle } from "lucide-react";
+import { X, MessageSquarePlus, Image as ImageIcon, Camera, Send, CheckCircle2, Clock, AlertCircle, Trash2, History, ChevronRight, Tag, Bug, Lightbulb, MessageCircle } from "lucide-react";
 import { FeedbackItem, FeedbackType, User } from "../types";
 import { saveFeedbackToFirestore } from "../services/firestoreService";
 import { getFeedbackChatRoomId, initFeedbackChatChannelRtdb } from "../lib/chatRtdb";
 import { FeedbackChatModal } from "./FeedbackChatModal";
+import { CameraCaptureModal } from "./CameraCaptureModal";
 import { compressImageFile, getFeedbackTicketNumber } from "../utils";
+import { getEffectivePlanTier } from "../lib/planConfig";
 
 interface FeedbackModalProps {
   isOpen: boolean;
@@ -41,15 +43,16 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const [activeChatFeedback, setActiveChatFeedback] = useState<FeedbackItem | null>(null);
   const [lastSubmittedFeedback, setLastSubmittedFeedback] = useState<FeedbackItem | null>(null);
 
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+  const processImageFiles = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
 
-    if (images.length + files.length > 4) {
+    if (images.length + fileList.length > 4) {
       setErrorMessage("最多只能上傳 4 張圖片喔！");
       return;
     }
@@ -59,8 +62,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
     try {
       const compressedList: string[] = [];
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
+      for (const file of fileList) {
         if (!file.type.startsWith("image/")) continue;
         const compressed = await compressImageFile(file, 1000, 1000, 0.7);
         compressedList.push(compressed);
@@ -71,8 +73,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       setErrorMessage("圖片處理失敗，請重試");
     } finally {
       setIsCompressing(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  };
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files: File[] = e.target.files ? Array.from(e.target.files) : [];
+    await processImageFiles(files);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const removeImage = (index: number) => {
@@ -105,9 +112,10 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       }
 
       const fbId = `fb_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-      const chatRoomId = getFeedbackChatRoomId(fbId);
+      const chatRoomId = getFeedbackChatRoomId(fbId, userId);
 
-      const submitterIsPlus = Boolean(currentUser?.isPlus);
+      const submitterTier = getEffectivePlanTier(currentUser);
+      const submitterIsPlus = submitterTier !== "free";
 
       const newFeedback: FeedbackItem = {
         id: fbId,
@@ -123,6 +131,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         createdAt: new Date().toISOString(),
         chatRoomId,
         isPlus: submitterIsPlus,
+        planTier: submitterTier,
         priority: submitterIsPlus ? "high" : "normal",
       };
 
@@ -398,17 +407,28 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   ))}
 
                   {images.length < 4 && (
-                    <button
-                      type="button"
-                      disabled={isCompressing}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="aspect-square border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
-                    >
-                      <ImageIcon className="w-5 h-5 mb-1" />
-                      <span className="text-[10px] font-bold">
-                        {isCompressing ? "壓縮中..." : "+ 上傳圖片"}
-                      </span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={isCompressing}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="aspect-square border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
+                      >
+                        <ImageIcon className="w-5 h-5 mb-1" />
+                        <span className="text-[10px] font-bold">
+                          {isCompressing ? "壓縮中..." : "+ 上傳圖片"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCompressing}
+                        onClick={() => setIsCameraOpen(true)}
+                        className="aspect-square border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
+                      >
+                        <Camera className="w-5 h-5 mb-1" />
+                        <span className="text-[10px] font-bold">拍照附圖</span>
+                      </button>
+                    </>
                   )}
                 </div>
 
@@ -552,6 +572,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             ? getFeedbackTicketNumber(activeChatFeedback, userFeedbacks)
             : null
         }
+      />
+      <CameraCaptureModal
+        isOpen={isCameraOpen}
+        onClose={() => setIsCameraOpen(false)}
+        onCapture={(file) => {
+          void processImageFiles([file]);
+        }}
       />
     </div>
   );

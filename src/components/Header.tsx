@@ -1,10 +1,11 @@
 import React, { useState } from "react";
-import { Plus, Bell, Cloud, LogIn, Menu, X, Home, Search, Bookmark, User as UserIcon, ChevronDown, Sparkles, ShieldCheck, MessageSquarePlus, MessageCircle, Building2, HelpCircle } from "lucide-react";
-import { APPWRITE_CONFIG } from "../appwrite";
+import { Plus, Bell, LogIn, Menu, X, Home, Search, Bookmark, User as UserIcon, ChevronDown, Sparkles, ShieldCheck, MessageSquarePlus, MessageCircle, Building2, HelpCircle } from "lucide-react";
 import { HappiLogo } from "./HappiLogo";
 import { ActiveTab, User } from "../types";
 import { checkIsAdmin } from "../utils";
 import { checkAndPreloadLogoutVideo } from "./LogoutGoodbyeModal";
+import { TierBadge } from "./TierBadge";
+import { getResolvedAvatarFrame } from "../lib/planConfig";
 
 interface HeaderProps {
   isGuest?: boolean;
@@ -228,11 +229,7 @@ export const Header: React.FC<HeaderProps> = ({
                         <Sparkles className="w-4 h-4 text-emerald-500" />
                         <span>ualbber plan</span>
                       </div>
-                      {user?.isPlus && (
-                        <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full">
-                          PLUS
-                        </span>
-                      )}
+                      <TierBadge user={user} compact />
                     </button>
                   )}
 
@@ -264,8 +261,8 @@ export const Header: React.FC<HeaderProps> = ({
                     title="前往個人主頁"
                   >
                     {user?.avatar ? (
-                      user?.isPlus ? (
-                        <div className="p-[2px] rounded-full bg-gradient-to-tr from-emerald-300 via-teal-300 to-emerald-400 shrink-0">
+                      getResolvedAvatarFrame(user).id !== "default" ? (
+                        <div className={`p-[2px] rounded-full shrink-0 ${getResolvedAvatarFrame(user).ringClass}`}>
                           <img
                             src={user.avatar}
                             alt={user.name}
@@ -289,12 +286,10 @@ export const Header: React.FC<HeaderProps> = ({
                         <p className="font-bold text-xs truncate leading-tight">
                           {user?.name || "使用者"}
                         </p>
-                        {user?.isPlus ? (
-                          <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shrink-0">
-                            PLUS
-                          </span>
+                        {user?.isPlus || (user?.planTier && user.planTier !== "free") ? (
+                          <TierBadge user={user} compact />
                         ) : (
-                          <span className="text-[10px] text-emerald-600 font-medium">個人主頁</span>
+                          <span className="text-[10px] text-emerald-600 font-medium shrink-0">個人主頁</span>
                         )}
                       </div>
                       <p className="text-[10px] text-slate-400 truncate">
@@ -305,11 +300,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               </>
             )}
-          </div>
-
-          <div className="hidden md:flex items-center gap-1 bg-slate-100 text-slate-600 text-[10px] font-semibold px-2.5 py-1 rounded-full border border-slate-200/80" title={`Appwrite Project: ${APPWRITE_CONFIG.projectName}`}>
-            <Cloud className="w-3 h-3 text-emerald-600" />
-            <span>{APPWRITE_CONFIG.projectName}</span>
           </div>
 
           {selectedHashtag && (

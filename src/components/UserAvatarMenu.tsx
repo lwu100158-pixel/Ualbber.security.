@@ -1,6 +1,9 @@
 import React, { useState, useRef, useEffect } from "react";
 import { UserCheck, UserX, Flag, ExternalLink, MoreVertical } from "lucide-react";
 import { formatHandle, isReportProtectedTarget } from "../utils";
+import { getResolvedAvatarFrame } from "../lib/planConfig";
+import { TierBadge } from "./TierBadge";
+import { User } from "../types";
 
 interface UserAvatarMenuProps {
   user: {
@@ -12,6 +15,13 @@ interface UserAvatarMenuProps {
     isAdmin?: boolean;
     blockHistory?: any[];
     isPage?: boolean;
+    planTier?: User["planTier"];
+    isPlus?: boolean;
+    plusExpiresAt?: string;
+    isVerifiedOfficial?: boolean;
+    verifiedAt?: string;
+    avatarFrame?: User["avatarFrame"];
+    creatorTag?: string;
   };
   currentUserId: string;
   isBlocked?: boolean;
@@ -56,6 +66,12 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
   const isTargetPage = isPage || user?.isPage || user?.id?.startsWith("page_");
   const isTargetProtected =
     isProtected || isTargetPage || isReportProtectedTarget(user);
+  const tierSource = {
+    ...user,
+    isPlus: isPlus || user?.isPlus,
+  };
+  const resolvedFrame = getResolvedAvatarFrame(tierSource);
+  const hasGradientFrame = !isTargetPage && resolvedFrame.id !== "default";
 
   return (
     <div className="relative inline-block" ref={menuRef}>
@@ -74,8 +90,8 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
               : "點擊開啟選單：個人檔案、封鎖、檢舉"
         }
       >
-        {isPlus && !isTargetPage ? (
-          <div className="p-[2.5px] rounded-full bg-gradient-to-tr from-emerald-300 via-teal-300 to-emerald-400 shadow-xs transition-transform group-hover:scale-105">
+        {hasGradientFrame ? (
+          <div className={`p-[2.5px] rounded-full shadow-xs transition-transform group-hover:scale-105 ${resolvedFrame.ringClass}`}>
             <img
               src={user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80"}
               alt={user?.name || "User"}
@@ -96,17 +112,13 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
 
       {/* Popover Action Menu */}
       {isOpen && (
-        <div className="absolute left-0 top-full mt-2 w-52 bg-white rounded-2xl shadow-2xl border border-slate-100 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute left-0 top-full mt-2 w-56 bg-white rounded-2xl shadow-2xl border border-slate-100 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-150">
           <div className="px-3.5 py-2 border-b border-slate-100 mb-1">
-            <div className="text-xs font-bold text-slate-800 truncate flex items-center gap-1">
-              <span className="truncate">{user.name}</span>
-              {isPlus && !isTargetPage && (
-                <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shrink-0">
-                  PLUS
-                </span>
-              )}
+            <div className="text-xs font-bold text-slate-800 flex items-center flex-wrap gap-1">
+              <span className="truncate max-w-full">{user.name}</span>
+              {!isTargetPage && <TierBadge user={tierSource} compact />}
               {isTargetPage && (
-                <span className="bg-emerald-100 text-emerald-800 text-[9px] font-black px-1.5 py-0.2 rounded-md shrink-0">
+                <span className="bg-emerald-100 text-emerald-800 text-[9px] font-black px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap">
                   官方粉專
                 </span>
               )}
@@ -141,18 +153,18 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
                   }}
                   className={`w-full px-3.5 py-2 text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
                     isBlocked
-                      ? "text-emerald-600 hover:bg-emerald-50"
-                      : "text-amber-700 hover:bg-amber-50"
+                      ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                      : "text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                   }`}
                 >
                   {isBlocked ? (
                     <>
-                      <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span>解除封鎖</span>
                     </>
                   ) : (
                     <>
-                      <UserX className="w-3.5 h-3.5 text-amber-600" />
+                      <UserX className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                       <span>封鎖此使用者</span>
                     </>
                   )}

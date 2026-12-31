@@ -1,7 +1,9 @@
 {
   "name": "Ualbber",
   "description": "Share posts, join discussions, and save memories on this seamless social platform designed for community connection.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": [
+    "camera"
+  ],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]

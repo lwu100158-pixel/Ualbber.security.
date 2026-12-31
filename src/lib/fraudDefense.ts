@@ -1,10 +1,10 @@
+import { getAuthHeaders } from "./apiAuth";
+
 export const RECAPTCHA_ENTERPRISE_SITE_KEY =
-  import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY ||
-  "6LfhTkcuAAAAALv3_0yA0RWuPyH51Ut4TSk8bXMJ";
+  import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY || "";
 
 export const RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY =
-  import.meta.env.VITE_RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY ||
-  "6LflTkcuAAAAAPCLTPReu7_qreX8sy9TFrFKhuW0";
+  import.meta.env.VITE_RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY || "";
 
 export type FraudDefenseAction = "login" | "register" | "google_login" | "create_post";
 
@@ -38,9 +38,9 @@ export const getFraudDefenseConfig = async (): Promise<FraudDefenseConfig> => {
   if (configPromise) return configPromise;
 
   const fallbackConfig: FraudDefenseConfig = {
-    scoreSiteKey: RECAPTCHA_ENTERPRISE_SITE_KEY,
-    checkboxSiteKey: RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY,
-    hasCheckboxSiteKey: Boolean(RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY),
+    scoreSiteKey: "",
+    checkboxSiteKey: "",
+    hasCheckboxSiteKey: false,
     hasCloudApiKey: false,
   };
 
@@ -48,13 +48,16 @@ export const getFraudDefenseConfig = async (): Promise<FraudDefenseConfig> => {
     .then(async (res) => {
       if (!res.ok) throw new Error("Failed to load security config");
       const data = (await res.json()) as Partial<FraudDefenseConfig>;
+      const hasCloud = Boolean(data.hasCloudApiKey);
       const resolved: FraudDefenseConfig = {
-        scoreSiteKey: data.scoreSiteKey || fallbackConfig.scoreSiteKey,
-        checkboxSiteKey: data.checkboxSiteKey || fallbackConfig.checkboxSiteKey,
+        scoreSiteKey: hasCloud ? data.scoreSiteKey || RECAPTCHA_ENTERPRISE_SITE_KEY : "",
+        checkboxSiteKey: hasCloud
+          ? data.checkboxSiteKey || RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY
+          : "",
         hasCheckboxSiteKey: Boolean(
-          data.checkboxSiteKey || fallbackConfig.checkboxSiteKey
+          hasCloud && (data.checkboxSiteKey || RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY)
         ),
-        hasCloudApiKey: Boolean(data.hasCloudApiKey),
+        hasCloudApiKey: hasCloud,
       };
       cachedConfig = resolved;
       return resolved;
@@ -69,7 +72,7 @@ export const getFraudDefenseConfig = async (): Promise<FraudDefenseConfig> => {
 
 let enterpriseScriptPromise: Promise<boolean> | null = null;
 
-export const loadRecaptchaEnterpriseScript = (): Promise<boolean> => {
+export const loadRecaptchaEnterpriseScript = (renderKey?: string): Promise<boolean> => {
   if (typeof window === "undefined") return Promise.resolve(false);
   if (window.grecaptcha?.enterprise?.ready && window.grecaptcha?.enterprise?.render) {
     return Promise.resolve(true);
@@ -118,7 +121,8 @@ export const loadRecaptchaEnterpriseScript = (): Promise<boolean> => {
 
     const script = document.createElement("script");
     script.id = "recaptcha-enterprise-script";
-    script.src = "https://www.google.com/recaptcha/enterprise.js?render=explicit";
+    const renderParam = renderKey ? encodeURIComponent(renderKey) : "explicit";
+    script.src = `https://www.google.com/recaptcha/enterprise.js?render=${renderParam}`;
     script.async = true;
     script.defer = true;
     script.onload = waitForReady;
@@ -133,11 +137,12 @@ export const executeRecaptchaEnterprise = async (
   action: FraudDefenseAction
 ): Promise<string | null> => {
   try {
-    const [loaded, config] = await Promise.all([
-      loadRecaptchaEnterpriseScript(),
-      getFraudDefenseConfig(),
-    ]);
-    if (!loaded || !window.grecaptcha?.enterprise?.execute || !config.scoreSiteKey) {
+    const config = await getFraudDefenseConfig();
+    if (!config.scoreSiteKey) {
+      return null;
+    }
+    const loaded = await loadRecaptchaEnterpriseScript(config.scoreSiteKey);
+    if (!loaded || !window.grecaptcha?.enterprise?.execute) {
       return null;
     }
 
@@ -179,9 +184,14 @@ export const checkFraudDefense = async (params: {
       ? undefined
       : await executeRecaptchaEnterprise(params.action);
 
+    const headers =
+      params.action === "create_post"
+        ? await getAuthHeaders(true)
+        : { "Content-Type": "application/json" };
+
     const res = await fetch("/api/security/fraud-defense", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         action: params.action,
         token: enterpriseToken || undefined,

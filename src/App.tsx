@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { showToast } from "./lib/appDialog";
 import { getAuthHeaders } from "./lib/apiAuth";
-import { User, Post, Comment, Notification, ActiveTab, TimeLimitConfig, FeedbackItem, PostVisibility, CardStyleConfig, AttachmentItem, PollData, FanPage, ReactionType, SharedPostSnippet, PersonalizationProfile, MembershipConfig, SavedFolder, TermsConfig } from "./types";
+import { User, Post, PostDraft, PlanApplication, Comment, Notification, ActiveTab, TimeLimitConfig, FeedbackItem, PostVisibility, CardStyleConfig, AttachmentItem, PollData, FanPage, ReactionType, SharedPostSnippet, PersonalizationProfile, MembershipConfig, SavedFolder, TermsConfig } from "./types";
 import {
   INITIAL_USER,
   INITIAL_POSTS,
@@ -34,6 +34,11 @@ import {
   saveNotificationToFirestore,
   markAllNotificationsReadInFirestore,
   saveUserToFirestore,
+  addFriendRequestToTargetUser,
+  removeFriendRequestFromTargetUser,
+  acceptFriendRequestOnSenderUser,
+  removeSelfFromTargetFriends,
+  saveReportTicketToFirestore,
   subscribeUser,
   fetchUserFromFirestore,
   deleteUserFromFirestore,
@@ -48,6 +53,12 @@ import {
   saveMembershipConfigToFirestore,
   subscribeTermsConfig,
   saveTermsConfigToFirestore,
+  savePostDraftToFirestore,
+  deletePostDraftFromFirestore,
+  subscribePostDrafts,
+  savePlanApplicationToFirestore,
+  subscribePlanApplications,
+  updatePlanApplicationStatusInFirestore,
 } from "./services/firestoreService";
 import { loadCachedTermsConfig, saveCachedTermsConfig, TERM_LABELS } from "./lib/termsDefaults";
 import { auth, db } from "./firebase";
@@ -91,7 +102,9 @@ import { MintProgressBlindsTransition } from "./components/MintProgressBlindsTra
 import { LogoutGoodbyeModal, checkAndPreloadLogoutVideo } from "./components/LogoutGoodbyeModal";
 import { ChatSystem } from "./components/ChatSystem";
 import { ReCaptchaModal } from "./components/ReCaptchaModal";
-import { UalbberPlanPage } from "./components/UalbberPlanPage";
+import { UalbberPlanPage, PlanApplicationPayload } from "./components/UalbberPlanPage";
+import { CreatorStudioPanel, StudioTab } from "./components/CreatorStudioPanel";
+import { PLAN_DEFINITIONS, PlanTier, getPlanLimits, hasPlanTier } from "./lib/planConfig";
 import { UalbberHelpPage, HelpSection } from "./components/UalbberHelpPage";
 import { PlusAdPostCard } from "./components/PlusAdPostCard";
 import {
@@ -124,11 +137,25 @@ import { AccountVerifyPage, VerifyContextKind } from "./components/AccountVerify
 import { DeviceApprovalOverlay } from "./components/DeviceApprovalOverlay";
 import {
   DeviceAuthRequest,
+  formatDeviceVerificationError,
+  markTrustedDeviceOfflineRtdb,
+  registerTrustedDevicePresenceRtdb,
   respondDeviceApprovalRequest,
   subscribeIncomingDeviceApprovals,
 } from "./lib/deviceVerification";
 import { checkIsAdmin, checkIsFriend, checkIsGuest, isReportProtectedTarget, getFeedbackTicketNumber } from "./utils";
-import { registerUserPresenceRtdb, setUserOfflineRtdb } from "./lib/chatRtdb";
+import {
+  registerUserPresenceRtdb,
+  setUserOfflineRtdb,
+  subscribeUserChatPreviewsRtdb,
+} from "./lib/chatRtdb";
+import {
+  deliverPushNotification,
+  hasNotifiedChatMessage,
+  isPushNotificationUserEnabled,
+  markChatMessageNotified,
+} from "./lib/pushNotification";
+import { playNotificationSound } from "./lib/audioChime";
 import { Sparkles, Hash, LogIn, LogOut, Clock, AlertTriangle, Lock, ShieldCheck, X, Droplets, BookOpen, Coffee, Heart } from "lucide-react";
 
 const FEED_SEGMENT_SIZE = 7;
@@ -293,6 +320,11 @@ export default function App() {
       return { id: "membership", membershipEnabled: false };
     }
   });
+  const [postDrafts, setPostDrafts] = useState<PostDraft[]>([]);
+  const [editingDraft, setEditingDraft] = useState<PostDraft | null>(null);
+  const [planApplications, setPlanApplications] = useState<PlanApplication[]>([]);
+  const [isStudioOpen, setIsStudioOpen] = useState(false);
+  const [studioInitialTab, setStudioInitialTab] = useState<StudioTab>("appearance");
   const [termsConfig, setTermsConfig] = useState<TermsConfig>(() => loadCachedTermsConfig());
   const [hasLoadedTermsConfig, setHasLoadedTermsConfig] = useState(false);
   const [hasLoadedCloudUsers, setHasLoadedCloudUsers] = useState(false);
@@ -750,17 +782,125 @@ export default function App() {
       checkIsAdmin(allUsers.find((u) => u.id === user.id)) ||
       (verifiedAuthEmail ? checkIsAdmin({ email: verifiedAuthEmail }) : false));
 
-  // Register live online presence in Firebase RTDB
+  // Register live online presence and trusted-device logged-in status in Firebase RTDB
   useEffect(() => {
-    if (!isLoggedIn || !authReady || !firebaseUser || !firebaseUser.emailVerified || !user.id || user.isGuest) {
+    if (
+      !isLoggedIn ||
+      !authReady ||
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
+      !user.id ||
+      user.isGuest ||
+      pendingLoginVerification
+    ) {
       return;
     }
     const sid = getCurrentSessionId();
-    const cleanup = registerUserPresenceRtdb(user.id, sid);
+    const devId = getOrCreateDeviceId();
+    const cleanupChatPresence = registerUserPresenceRtdb(user.id, sid);
+    const cleanupDevicePresence = registerTrustedDevicePresenceRtdb(
+      user.id,
+      devId,
+      sid
+    );
     return () => {
-      cleanup();
+      cleanupChatPresence();
+      cleanupDevicePresence();
     };
-  }, [isLoggedIn, authReady, firebaseUser?.uid, firebaseUser?.emailVerified, user.id, user.isGuest]);
+  }, [
+    isLoggedIn,
+    authReady,
+    firebaseUser?.uid,
+    firebaseUser?.emailVerified,
+    user.id,
+    user.isGuest,
+    pendingLoginVerification,
+  ]);
+
+  // Keep refs for global background chat notifications
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const allUsersRef = useRef(allUsers);
+  allUsersRef.current = allUsers;
+  const globalChatNotifsSeededRef = useRef(false);
+
+  // Register Service Worker & listen globally for incoming chat messages when away
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      !authReady ||
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
+      !user.id ||
+      user.isGuest ||
+      pendingLoginVerification
+    ) {
+      globalChatNotifsSeededRef.current = false;
+      return;
+    }
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    const unsubGlobalChat = subscribeUserChatPreviewsRtdb(
+      user.id,
+      (rtdbPreviews) => {
+        const isInitialSeed = !globalChatNotifsSeededRef.current;
+        Object.values(rtdbPreviews).forEach((msg) => {
+          if (
+            !msg ||
+            !msg.id ||
+            msg.receiverId !== user.id ||
+            msg.senderId === user.id ||
+            msg.senderId === "system" ||
+            hasNotifiedChatMessage(msg.id)
+          ) {
+            return;
+          }
+          markChatMessageNotified(msg.id);
+          if (isInitialSeed) return;
+
+          if (!isPushNotificationUserEnabled()) return;
+
+          const isAwayFromChat =
+            document.hidden ||
+            !document.hasFocus() ||
+            activeTabRef.current !== "chat";
+          if (!isAwayFromChat) return;
+
+          try {
+            playNotificationSound();
+            const sender = allUsersRef.current.find(
+              (u) => u.id === msg.senderId
+            );
+            const senderName = sender ? sender.name : "好友";
+            const title = `來自 ${senderName} 的新訊息`;
+            void deliverPushNotification(
+              title,
+              msg.content || "傳送了一則新訊息",
+              sender?.avatar || "/favicon.ico"
+            );
+          } catch {
+            // ignore notification errors silently
+          }
+        });
+        globalChatNotifsSeededRef.current = true;
+      }
+    );
+
+    return () => {
+      unsubGlobalChat();
+    };
+  }, [
+    isLoggedIn,
+    authReady,
+    firebaseUser?.uid,
+    firebaseUser?.emailVerified,
+    user.id,
+    user.isGuest,
+    pendingLoginVerification,
+  ]);
 
   // Real-time Cloud Firestore Subscriptions (gated on authenticated & verified Firebase session)
   useEffect(() => {
@@ -966,10 +1106,17 @@ export default function App() {
         const hasDiff =
           prev.name !== matchedCloudUser.name ||
           prev.avatar !== matchedCloudUser.avatar ||
+          (prev.banner || "") !== (matchedCloudUser.banner || "") ||
           prev.username !== matchedCloudUser.username ||
           prev.bio !== matchedCloudUser.bio ||
           prev.birthDate !== matchedCloudUser.birthDate ||
           Boolean(prev.isPlus) !== Boolean(matchedCloudUser.isPlus) ||
+          (prev.planTier || "free") !== (matchedCloudUser.planTier || "free") ||
+          Boolean(prev.isVerifiedOfficial) !== Boolean(matchedCloudUser.isVerifiedOfficial) ||
+          (prev.verifiedAt || "") !== (matchedCloudUser.verifiedAt || "") ||
+          (prev.avatarFrame || "default") !== (matchedCloudUser.avatarFrame || "default") ||
+          (prev.profileThemeColor || "emerald") !== (matchedCloudUser.profileThemeColor || "emerald") ||
+          (prev.creatorTag || "") !== (matchedCloudUser.creatorTag || "") ||
           prev.plusPlan !== matchedCloudUser.plusPlan ||
           Boolean(prev.isAdmin) !== Boolean(matchedCloudUser.isAdmin) ||
           Boolean(prev.isMuted) !== Boolean(matchedCloudUser.isMuted) ||
@@ -1044,7 +1191,7 @@ export default function App() {
       if (pendingSelfHealedUser) {
         void saveUserToFirestore(pendingSelfHealedUser);
       }
-    });
+    }, { currentUserId: user.id, isAdmin: isAdminUser });
 
     const unsubFeedbacks = subscribeAllFeedback((cloudFeedbacks) => {
       if (cloudFeedbacks) {
@@ -1082,6 +1229,15 @@ export default function App() {
       }
     });
 
+    const unsubDrafts = subscribePostDrafts(user.id, (items) => {
+      setPostDrafts(items);
+    });
+
+    const unsubPlanApps = subscribePlanApplications(
+      (apps) => setPlanApplications(apps),
+      { userId: user.id, isAdmin: isAdminUser }
+    );
+
     return () => {
       unsubPosts();
       unsubComments();
@@ -1090,6 +1246,8 @@ export default function App() {
       unsubPages();
       unsubMembership();
       unsubTerms();
+      unsubDrafts();
+      unsubPlanApps();
     };
   }, [isLoggedIn, authReady, firebaseUser?.uid, firebaseUser?.emailVerified, user.id, isAdminUser]);
 
@@ -1189,10 +1347,22 @@ export default function App() {
 
   const handleLogout = () => {
     const logoutUserId = user?.id;
+    const logoutIsGuest = Boolean(user?.isGuest);
     const logoutSessionId = getCurrentSessionId();
-    setPendingLogoutAction(() => () => {
-      if (logoutUserId && !user?.isGuest) {
-        void setUserOfflineRtdb(logoutUserId, logoutSessionId);
+    const logoutDeviceId = getOrCreateDeviceId();
+    setPendingLogoutAction(() => async () => {
+      if (logoutUserId && !logoutIsGuest) {
+        await Promise.race([
+          Promise.allSettled([
+            setUserOfflineRtdb(logoutUserId, logoutSessionId),
+            markTrustedDeviceOfflineRtdb(
+              logoutUserId,
+              logoutDeviceId,
+              logoutSessionId
+            ),
+          ]),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
       }
       rotateCurrentSessionId();
       registeredSessionSyncRef.current = null;
@@ -1369,6 +1539,7 @@ export default function App() {
   };
 
   const handleRevokeSession = async (sessionId: string) => {
+    const revokedSess = (user.securitySessions || []).find((s) => s.id === sessionId);
     const nextSessions = (user.securitySessions || []).filter((s) => s.id !== sessionId);
     const nextRevoked = Array.from(new Set([...(user.revokedSessionIds || []), sessionId]));
     const updatedUser: User = {
@@ -1379,11 +1550,15 @@ export default function App() {
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
+    if (revokedSess?.deviceId && !user.isGuest) {
+      void markTrustedDeviceOfflineRtdb(user.id, revokedSess.deviceId, sessionId);
+    }
     await saveUserToFirestore(updatedUser);
   };
 
   const handleRevokeOtherSessions = async () => {
     const currentSid = getCurrentSessionId();
+    const otherSessions = (user.securitySessions || []).filter((s) => s.id !== currentSid);
     const keptSessions = (user.securitySessions || []).filter((s) => s.id === currentSid);
     const providerId = auth.currentUser?.providerData?.[0]?.providerId || "";
     const method: "google" | "email" | "other" =
@@ -1400,6 +1575,14 @@ export default function App() {
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
+    if (!user.isGuest) {
+      const currentDevId = getOrCreateDeviceId();
+      for (const s of otherSessions) {
+        if (s.deviceId && s.deviceId !== currentDevId) {
+          void markTrustedDeviceOfflineRtdb(user.id, s.deviceId, s.id);
+        }
+      }
+    }
     await saveUserToFirestore(updatedUser);
   };
 
@@ -1655,29 +1838,228 @@ export default function App() {
     }
   };
 
-  const handleSubscribePlus = async (plan: "monthly" | "yearly" | "free") => {
-    const isPlus = plan !== "free";
+  const handleSubscribePlus = async (
+    plan: "monthly" | "yearly" | "free",
+    tierOverride?: PlanTier
+  ) => {
+    const targetTier: PlanTier =
+      plan === "free" ? "free" : tierOverride || "plus";
+    const isPaid = targetTier !== "free";
     const now = new Date();
     const days = plan === "yearly" ? 365 : 30;
-    const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+    const expiresAt = new Date(
+      now.getTime() + days * 24 * 60 * 60 * 1000
+    ).toISOString();
 
     const updatedUser: User = {
       ...user,
-      isPlus,
-      plusPlan: plan,
-      plusSubscribedAt: isPlus ? now.toISOString() : user.plusSubscribedAt,
-      plusExpiresAt: isPlus ? expiresAt : undefined,
-      plusAutoRenew: isPlus ? true : false,
+      planTier: targetTier,
+      isPlus: isPaid,
+      plusPlan: isPaid ? plan : "free",
+      plusSubscribedAt: isPaid ? now.toISOString() : user.plusSubscribedAt,
+      plusExpiresAt: isPaid ? expiresAt : undefined,
+      plusAutoRenew: isPaid ? true : false,
       plusCanceledAt: undefined,
+      isVerifiedOfficial: targetTier === "max",
+      verifiedAt:
+        targetTier === "max"
+          ? user.verifiedAt || now.toISOString()
+          : user.verifiedAt,
     };
-    if (!isPlus) {
+    if (!isPaid) {
       delete updatedUser.plusExpiresAt;
       delete updatedUser.plusCanceledAt;
     } else {
       delete updatedUser.plusCanceledAt;
     }
     setUser(updatedUser);
-    setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+    setAllUsers((prev) =>
+      prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+    );
+    localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
+    await saveUserToFirestore(updatedUser);
+  };
+
+  const handleApplyPlan = async (payload: PlanApplicationPayload) => {
+    const newApp: PlanApplication = {
+      id: `pa_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      userId: user.id,
+      userName: user.name || user.username || "會員",
+      userHandle: user.username ? `@${user.username}` : undefined,
+      requestedTier: payload.requestedTier,
+      billingCycle: payload.billingCycle,
+      orgName: payload.orgName,
+      officialSite: payload.officialSite,
+      contactInfo: payload.contactInfo,
+      verificationNote: payload.verificationNote,
+      antiImpersonationPriority: Boolean(payload.antiImpersonationPriority),
+      status: "pending",
+      createdAt: new Date().toISOString(),
+    };
+    await savePlanApplicationToFirestore(newApp);
+    await saveNotificationToFirestore({
+      id: `notif_pa_${Date.now()}`,
+      userId: "admin",
+      type: "system",
+      title: payload.antiImpersonationPriority
+        ? "收到防冒用優先認證申請"
+        : `收到 ${PLAN_DEFINITIONS[payload.requestedTier].name} 申請`,
+      message: `${newApp.userName} 申請開通 ${PLAN_DEFINITIONS[payload.requestedTier].name}（${
+        payload.billingCycle === "yearly" ? "年制" : "月制"
+      }），請前往後台「會員」分頁審核。`,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+  };
+
+  const handleAdminSetUserTier = async (targetUser: User, tier: PlanTier) => {
+    const isPaid = tier !== "free";
+    const now = new Date();
+    const expiresAt = new Date(
+      now.getTime() + 30 * 24 * 60 * 60 * 1000
+    ).toISOString();
+    const updated: User = {
+      ...targetUser,
+      planTier: tier,
+      isPlus: isPaid,
+      plusPlan: isPaid ? targetUser.plusPlan || "monthly" : "free",
+      plusSubscribedAt: isPaid
+        ? targetUser.plusSubscribedAt || now.toISOString()
+        : targetUser.plusSubscribedAt,
+      plusExpiresAt: isPaid ? targetUser.plusExpiresAt || expiresAt : undefined,
+      isVerifiedOfficial: tier === "max",
+      verifiedAt:
+        tier === "max"
+          ? targetUser.verifiedAt || now.toISOString()
+          : targetUser.verifiedAt,
+    };
+    if (!isPaid) {
+      delete updated.plusExpiresAt;
+    }
+    await handleAdminUpdateUser(updated);
+    if (updated.id === user.id) {
+      setUser(updated);
+      localStorage.setItem("ualbber_user", JSON.stringify(updated));
+    }
+    showToast(`已將 ${targetUser.name} 調整為 ${PLAN_DEFINITIONS[tier].name}。`, "success");
+  };
+
+  const handleAdminReviewPlanApplication = async (
+    app: PlanApplication,
+    status: "approved" | "rejected",
+    note?: string
+  ) => {
+    await updatePlanApplicationStatusInFirestore(app.id, status, note);
+    if (status === "approved") {
+      const targetUser = allUsers.find((u) => u.id === app.userId);
+      if (targetUser) {
+        const now = new Date();
+        const days = app.billingCycle === "yearly" ? 365 : 30;
+        const updated: User = {
+          ...targetUser,
+          planTier: app.requestedTier,
+          isPlus: true,
+          plusPlan: app.billingCycle,
+          plusSubscribedAt: now.toISOString(),
+          plusExpiresAt: new Date(
+            now.getTime() + days * 24 * 60 * 60 * 1000
+          ).toISOString(),
+          plusAutoRenew: true,
+          isVerifiedOfficial: app.requestedTier === "max",
+          verifiedAt:
+            app.requestedTier === "max"
+              ? targetUser.verifiedAt || now.toISOString()
+              : targetUser.verifiedAt,
+        };
+        await handleAdminUpdateUser(updated);
+      }
+    }
+    await saveNotificationToFirestore({
+      id: `notif_par_${Date.now()}`,
+      userId: app.userId,
+      type: "system",
+      title:
+        status === "approved"
+          ? `${PLAN_DEFINITIONS[app.requestedTier].name} 已開通`
+          : "方案申請審核結果通知",
+      message:
+        status === "approved"
+          ? `恭喜！您的「${PLAN_DEFINITIONS[app.requestedTier].name}」申請已通過審核，所有專屬權益已生效。`
+          : `您的「${PLAN_DEFINITIONS[app.requestedTier].name}」申請暫未通過：${note || "請補充資料後重新提交。"}`,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    showToast(status === "approved" ? "已核准並開通會員權益！" : "已退回申請並通知使用者。", "success");
+  };
+
+  const handleSaveDraft = async (
+    draftInput: Omit<PostDraft, "id" | "createdAt" | "updatedAt"> & { id?: string }
+  ) => {
+    const nowIso = new Date().toISOString();
+    const existing = draftInput.id
+      ? postDrafts.find((d) => d.id === draftInput.id)
+      : undefined;
+    const draft: PostDraft = {
+      id: draftInput.id || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      authorId: user.id,
+      content: draftInput.content,
+      hashtags: draftInput.hashtags || [],
+      imageUrl: draftInput.imageUrl,
+      videoUrl: draftInput.videoUrl,
+      visibility: draftInput.visibility || "public",
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    await savePostDraftToFirestore(draft);
+    setEditingDraft(draft);
+  };
+
+  const handleDeleteDraft = async (draftId: string) => {
+    await deletePostDraftFromFirestore(draftId);
+    setPostDrafts((prev) => prev.filter((d) => d.id !== draftId));
+    if (editingDraft?.id === draftId) setEditingDraft(null);
+    showToast("草稿已刪除。", "info");
+  };
+
+  const handleTogglePinPost = async (postId: string) => {
+    const limits = getPlanLimits(currentRealUser);
+    const currentPinned = Array.isArray(currentRealUser.pinnedPostIds)
+      ? currentRealUser.pinnedPostIds
+      : [];
+    let nextPinned: string[];
+    if (currentPinned.includes(postId)) {
+      nextPinned = currentPinned.filter((id) => id !== postId);
+      showToast("已取消置頂。", "info");
+    } else {
+      if (limits.maxPinnedPosts <= 0) {
+        showToast("升級至 ualbber plus 以上即可置頂貼文於個人主頁！", "warning");
+        return;
+      }
+      if (currentPinned.length >= limits.maxPinnedPosts) {
+        showToast(
+          `目前方案（${limits.name}）最多可置頂 ${limits.maxPinnedPosts} 則貼文。`,
+          "warning"
+        );
+        return;
+      }
+      nextPinned = [postId, ...currentPinned];
+      showToast("已置頂於個人主頁！", "success");
+    }
+    const updatedUser: User = { ...currentRealUser, pinnedPostIds: nextPinned };
+    setUser(updatedUser);
+    setAllUsers((prev) =>
+      prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+    );
+    localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
+    await saveUserToFirestore(updatedUser);
+  };
+
+  const handleSaveCreatorSettings = async (updates: Partial<User>) => {
+    const updatedUser: User = { ...currentRealUser, ...updates };
+    setUser(updatedUser);
+    setAllUsers((prev) =>
+      prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+    );
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
     await saveUserToFirestore(updatedUser);
   };
@@ -2277,8 +2659,32 @@ export default function App() {
       const reason = resData.reason || "安全審查完成";
       const stage = resData.stage || "ualbber AI 安全天眼";
 
-      // If violation is confirmed and targeted post exists, update post status to restricted or blocked
-      if (isViolation && reportData.reportedContent) {
+      const isCallerAdmin = checkIsAdmin(user) || isAdminUser;
+
+      // Save report ticket in Firestore for audit / admin enforcement
+      const reportTicketId = "rep_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      await saveReportTicketToFirestore({
+        id: reportTicketId,
+        reporterId: user.id,
+        reporterName: user.name,
+        targetUserId: reportData.targetUserId,
+        targetUserName: reportData.targetUserName,
+        targetUserHandle: matchedTargetUser?.username || reportModalTarget?.user?.handle,
+        category: reportData.category,
+        detailReason: reportData.detailReason,
+        reportedContent: reportData.reportedContent,
+        reportedImageUrl: reportData.reportedImageUrl,
+        isViolation: Boolean(isViolation),
+        suggestedPenaltyType: penaltyType,
+        suggestedPenaltyDays: penaltyDays,
+        aiReason: reason,
+        stage,
+        status: isCallerAdmin ? "reviewed" : "pending",
+        createdAt: new Date().toISOString(),
+      });
+
+      // If caller is admin and violation is confirmed, admin may immediately enforce post moderation & account penalty
+      if (isCallerAdmin && isViolation && reportData.reportedContent) {
         setPosts((prevPosts) =>
           prevPosts.map((p) => {
             if (p.authorId === reportData.targetUserId && p.content === reportData.reportedContent) {
@@ -2304,10 +2710,18 @@ export default function App() {
         id: "n_rep_" + Date.now(),
         userId: user.id,
         type: "report_result",
-        title: isViolation ? "AI 嚴格審查完成：檢舉成立" : "AI 嚴格審查完成：檢舉未成立",
-        message: `您對「${reportData.targetUserName}」的檢舉經 AI 嚴格審查完畢。結論：${reason}${
-          isViolation ? ` (懲處：${penaltyType === "ban" ? "帳號封鎖" : penaltyType === "mute" ? "發言禁言" : "違規警告"} ${penaltyDays > 0 ? `${penaltyDays}天` : ""})` : ""
-        }`,
+        title: isViolation
+          ? isCallerAdmin
+            ? "AI 嚴格審查完成：已執行處分"
+            : "檢舉已送交管理員審核"
+          : "AI 嚴格審查完成：檢舉未成立",
+        message: isCallerAdmin
+          ? `您對「${reportData.targetUserName}」的檢舉經 AI 嚴格審查完畢。結論：${reason}${
+              isViolation ? ` (懲處：${penaltyType === "ban" ? "帳號封鎖" : penaltyType === "mute" ? "發言禁言" : "違規警告"} ${penaltyDays > 0 ? `${penaltyDays}天` : ""})` : ""
+            }`
+          : isViolation
+          ? `您對「${reportData.targetUserName}」的檢舉經 AI 初審判定疑似違規（${reason}），已建立檢舉單並轉交管理員團隊最終核准與處置。`
+          : `您對「${reportData.targetUserName}」的檢舉經 AI 嚴格審查完畢。結論：${reason}`,
         createdAt: new Date().toISOString(),
         read: false,
         targetUserId: reportData.targetUserId,
@@ -2317,8 +2731,29 @@ export default function App() {
       saveNotificationToFirestore(reporterNotif);
       setNotifications((prev) => [reporterNotif, ...prev]);
 
-      // 2. If violation confirmed, send penalty notice to target user
+      // 2. Non-admin callers NEVER mutate target user penalty fields or send official penalty emails directly;
+      //    instead queue a notification for admins to review and execute from the Admin Dashboard.
       if (isViolation && penaltyType !== "none") {
+        if (!isCallerAdmin) {
+          const adminQueueNotif: Notification = {
+            id: "n_rep_adm_" + Date.now(),
+            userId: "admin",
+            type: "manual_review_request",
+            title: `新檢舉待處置：${reportData.targetUserName}`,
+            message: `檢舉人「${user.name}」檢舉「${reportData.targetUserName}」（${reportData.category}）。AI 初審建議：${
+              penaltyType === "ban" ? "帳號封鎖" : penaltyType === "mute" ? "發言禁言" : "違規警告"
+            } ${penaltyDays > 0 ? `${penaltyDays}天` : ""}。理由：${reason}`,
+            createdAt: new Date().toISOString(),
+            read: false,
+            reporterId: user.id,
+            reporterName: user.name,
+            targetUserId: reportData.targetUserId,
+            targetUserName: reportData.targetUserName,
+          };
+          saveNotificationToFirestore(adminQueueNotif);
+          return;
+        }
+
         const targetNotif: Notification = {
           id: "n_pen_" + Date.now(),
           userId: reportData.targetUserId,
@@ -2339,7 +2774,7 @@ export default function App() {
           setNotifications((prev) => [targetNotif, ...prev]);
         }
 
-        // Dispatch account status email to target user if email exists
+        // Dispatch account status email to target user (admin-only route)
         const targetUserObj = allUsers.find((u) => u.id === reportData.targetUserId);
         if (targetUserObj?.email && (penaltyType === "ban" || penaltyType === "mute")) {
           fetch("/api/admin/notify-account-status", {
@@ -2361,7 +2796,7 @@ export default function App() {
         const isBan = penaltyType === "ban";
         const isMute = penaltyType === "mute" || penaltyType === "ban";
 
-        // Update target user in allUsers & Firestore
+        // Update target user in allUsers & Firestore (admin write)
         setAllUsers((prev) =>
           prev.map((u) => {
             if (u.id === reportData.targetUserId) {
@@ -2383,14 +2818,14 @@ export default function App() {
                 bannedUntil: isBan ? expiresAt : u.bannedUntil,
                 blockHistory: newHistory,
               };
-              saveUserToFirestore(updated);
+              saveUserToFirestore(updated, true);
               return updated;
             }
             return u;
           })
         );
 
-        // If current logged in user was the reported target
+        // If current logged in admin user was the reported target
         if (reportData.targetUserId === user.id) {
           setUser((prev) => {
             const newHistory = [
@@ -2411,7 +2846,7 @@ export default function App() {
               bannedUntil: isBan ? expiresAt : prev.bannedUntil,
               blockHistory: newHistory,
             };
-            saveUserToFirestore(updated);
+            saveUserToFirestore(updated, true);
             return updated;
           });
         }
@@ -2495,7 +2930,7 @@ export default function App() {
               mutedUntil: undefined,
               unbanAppeal: u.unbanAppeal ? { ...u.unbanAppeal, status: "approved" as const, reviewNote: "管理員已核准復權" } : undefined,
             };
-            saveUserToFirestore(updated);
+            saveUserToFirestore(updated, true);
             return updated;
           }
           return u;
@@ -2824,20 +3259,21 @@ export default function App() {
       return;
     }
 
-    // Daily @ualbber.ai usage quota check (Free: 15/day, Plus: 30/day)
+    // Daily @ualbber.ai usage quota check (4-tier: 15 / 30 / 150 / 500 per day)
     const todayStr = new Date().toISOString().split("T")[0];
     const quotaUser = allUsers.find((u) => u.id === (triggerUser.id || user.id)) || user;
     const isSameDay = quotaUser.aiUsageDate === todayStr;
     const currentUsageCount = isSameDay ? quotaUser.aiUsageCount || 0 : 0;
-    const dailyLimit = quotaUser.isPlus ? 30 : 15;
+    const quotaLimits = getPlanLimits(quotaUser);
+    const dailyLimit = quotaLimits.aiDailyLimit;
 
     if (!quotaUser.isGuest && currentUsageCount >= dailyLimit) {
       showToast(
-        `您今日的 @ualbber.ai 使用次數已達 ${dailyLimit} 次上限！${
-          quotaUser.isPlus
-            ? "感謝支持 ualbber plus，額度將於明日自動重置。"
+        `您今日的 @ualbber.ai 使用次數已達 ${dailyLimit} 次上限（${quotaLimits.name}）！${
+          quotaLimits.tier === "max"
+            ? "感謝支持 ualbber max，額度將於明日自動重置。"
             : membershipConfig.membershipEnabled
-            ? "升級 ualbber plus 即可享每日 30 次雙倍額度！"
+            ? "升級方案即可享有更高每日額度與進階功能！"
             : "額度將於明日自動重置。"
         }`,
         "warning"
@@ -3054,6 +3490,36 @@ export default function App() {
         parentCommentId: newComment.id,
       });
       recordExplicitPostSignal(postObj, "comment");
+
+      // Keyword auto-reply (runs when the author is commenting on own MAX account with saved rules)
+      // Private settings (autoReplyRules) are merged onto currentRealUser, not broadcast via allUsers.
+      if (
+        postObj.authorId === currentRealUser.id &&
+        hasPlanTier(currentRealUser, "max") &&
+        Array.isArray(currentRealUser.autoReplyRules) &&
+        currentRealUser.autoReplyRules.length > 0 &&
+        !safeContent.startsWith("[自動回覆]")
+      ) {
+        const lowerText = safeContent.toLowerCase();
+        const matchedRule = currentRealUser.autoReplyRules.find(
+          (r) => r.enabled && r.keyword.trim() && lowerText.includes(r.keyword.trim().toLowerCase())
+        );
+        if (matchedRule) {
+          const autoComment: Comment = {
+            id: "c_auto_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+            postId: normPostId,
+            authorId: currentRealUser.id,
+            parentCommentId: newComment.id,
+            authorName: currentRealUser.name || "官方帳號",
+            authorAvatar: currentRealUser.avatar,
+            authorHandle: currentRealUser.username ? `@${currentRealUser.username}` : "@official",
+            content: `[自動回覆] ${matchedRule.replyText}`,
+            createdAt: new Date(Date.now() + 500).toISOString(),
+          };
+          saveCommentToFirestore(autoComment);
+          setComments((prev) => [autoComment, ...prev]);
+        }
+      }
     }
   };
 
@@ -3067,11 +3533,35 @@ export default function App() {
 
   // Open Create Post Page for editing an existing post
   const handleStartEditPost = (postId: string, newContent?: string, newImageUrl?: string) => {
+    const targetPost = posts.find((p) => p.id === postId);
+    if (targetPost && !isAdminUser) {
+      const isScheduledFuture =
+        typeof targetPost.scheduledAt === "string" &&
+        new Date(targetPost.scheduledAt).getTime() > Date.now();
+      if (!isScheduledFuture) {
+        const limits = getPlanLimits(currentRealUser);
+        if (limits.editWindowMinutes <= 0) {
+          showToast(
+            "免費版貼文發布後無法編輯。升級至 ualbber plus 以上可享 5～60 分鐘內編輯！",
+            "warning"
+          );
+          return;
+        }
+        const createdMs = new Date(targetPost.createdAt).getTime();
+        const elapsedMinutes = Number.isFinite(createdMs) ? (Date.now() - createdMs) / 60000 : Infinity;
+        if (elapsedMinutes > limits.editWindowMinutes) {
+          showToast(
+            `已超過目前方案（${limits.name}）的 ${limits.editWindowMinutes} 分鐘編輯時限。`,
+            "warning"
+          );
+          return;
+        }
+      }
+    }
     if (newContent !== undefined) {
       handleEditPost(postId, newContent, newImageUrl);
       return;
     }
-    const targetPost = posts.find((p) => p.id === postId);
     if (targetPost) {
       setEditingPost(targetPost);
       setQuotedPostForCreate(null);
@@ -3742,7 +4232,7 @@ export default function App() {
           ...targetUser,
           receivedFriendRequests: [...targetReceived, user.id],
         };
-        saveUserToFirestore(updatedTarget);
+        void addFriendRequestToTargetUser(targetUserId, user.id);
         setAllUsers((prev) =>
           prev.map((u) => (u.id === targetUserId ? updatedTarget : u))
         );
@@ -3789,7 +4279,7 @@ export default function App() {
         ...targetUser,
         receivedFriendRequests: targetReceived.filter((id) => id !== user.id),
       };
-      saveUserToFirestore(updatedTarget);
+      void removeFriendRequestFromTargetUser(targetUserId, user.id);
       setAllUsers((prev) =>
         prev.map((u) => (u.id === targetUserId ? updatedTarget : u))
       );
@@ -3833,7 +4323,7 @@ export default function App() {
         sentFriendRequests: senderSent.filter((id) => id !== user.id),
       };
 
-      saveUserToFirestore(updatedSender);
+      void acceptFriendRequestOnSenderUser(senderId, user.id);
     }
 
     setAllUsers((prev) =>
@@ -3917,7 +4407,7 @@ export default function App() {
         ...targetUser,
         friends: targetFriends.filter((id) => id !== user.id),
       };
-      saveUserToFirestore(updatedTarget);
+      void removeSelfFromTargetFriends(targetUserId, user.id);
     }
 
     setAllUsers((prev) =>
@@ -3958,16 +4448,65 @@ export default function App() {
     }
   };
 
-  const handleUpdateProfile = async (updated: { name: string; username: string; avatar: string; bio: string }) => {
+  const handleUpdateProfile = async (updated: { name: string; username: string; avatar: string; bio: string; banner?: string }) => {
+    const cleanName = updated.name.trim();
+    const cleanUsername = updated.username.trim().replace(/^@+/, "");
+    const cleanAvatar = updated.avatar.trim();
+    const cleanBio = updated.bio.trim();
+
+    let nextBanner = user.banner;
+    if ("banner" in updated) {
+      const rawBanner = (updated.banner || "").trim();
+      const canEditBanner = hasPlanTier(user, "pro");
+      if (!rawBanner) {
+        nextBanner = "";
+      } else if (
+        canEditBanner &&
+        rawBanner.length <= 280000 &&
+        (rawBanner.startsWith("https://") || rawBanner.startsWith("http://") || rawBanner.startsWith("data:image/"))
+      ) {
+        nextBanner = rawBanner;
+      }
+    }
+
     const updatedUser: User = {
       ...user,
-      name: updated.name,
-      username: updated.username,
-      avatar: updated.avatar,
-      bio: updated.bio,
+      name: cleanName,
+      username: cleanUsername,
+      avatar: cleanAvatar,
+      bio: cleanBio,
+      ...(nextBanner !== undefined ? { banner: nextBanner } : {}),
     };
 
+    const normalizeId = (id?: string) => (id || "").replace(/^google_/, "").trim();
+    const ownedIds = new Set<string>(
+      [
+        user.id,
+        firebaseUser?.uid,
+        firebaseUser?.uid ? `google_${firebaseUser.uid}` : "",
+        normalizeId(user.id),
+      ].filter(Boolean) as string[]
+    );
+    const isOwnedAuthorId = (authorId?: string) => {
+      if (!authorId) return false;
+      return ownedIds.has(authorId) || ownedIds.has(normalizeId(authorId));
+    };
+
+    const oldName = user.name;
+    const oldHandleLower = (user.username || "").replace(/^@+/, "").trim().toLowerCase();
+
     setUser(updatedUser);
+    setAllUsers((prev) => {
+      const idx = prev.findIndex(
+        (u) => u && (isOwnedAuthorId(u.id) || (u.email && updatedUser.email && u.email.toLowerCase() === updatedUser.email.toLowerCase()))
+      );
+      if (idx !== -1) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...updatedUser };
+        return next;
+      }
+      return [...prev, updatedUser];
+    });
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
     localStorage.setItem("happi_user", JSON.stringify(updatedUser));
 
@@ -3976,7 +4515,7 @@ export default function App() {
       const rawReg = localStorage.getItem("ualbber_registered_users") || localStorage.getItem("happi_registered_users");
       const regList: User[] = rawReg ? JSON.parse(rawReg) : [];
       const idx = regList.findIndex(
-        (u) => u.id === updatedUser.id || (u.email && u.email.toLowerCase() === updatedUser.email?.toLowerCase())
+        (u) => isOwnedAuthorId(u.id) || (u.email && u.email.toLowerCase() === updatedUser.email?.toLowerCase())
       );
       if (idx !== -1) {
         regList[idx] = { ...regList[idx], ...updatedUser };
@@ -3991,17 +4530,37 @@ export default function App() {
 
     await saveUserToFirestore(updatedUser);
 
-    // Sync user's posts author info
+    const syncTasks: Promise<unknown>[] = [];
+
+    // Sync user's personal posts (skip fan page posts so page branding stays intact) & own sharedPost snippets
     const updatedPosts = posts.map((p) => {
-      if (p.authorId === user.id) {
-        const newPost = {
-          ...p,
-          authorName: updated.name,
-          authorHandle: `@${updated.username}`,
-          authorAvatar: updated.avatar,
+      let changed = false;
+      let nextPost = p;
+      const isPage = Boolean(p.isPagePost || p.pageId);
+      if (!isPage && isOwnedAuthorId(p.authorId)) {
+        nextPost = {
+          ...nextPost,
+          authorName: cleanName,
+          authorHandle: `@${cleanUsername}`,
+          authorAvatar: cleanAvatar,
         };
-        savePostToFirestore(newPost);
-        return newPost;
+        changed = true;
+      }
+      if (nextPost.sharedPost && isOwnedAuthorId(nextPost.sharedPost.authorId) && !nextPost.sharedPost.isPagePost) {
+        nextPost = {
+          ...nextPost,
+          sharedPost: {
+            ...nextPost.sharedPost,
+            authorName: cleanName,
+            authorHandle: `@${cleanUsername}`,
+            authorAvatar: cleanAvatar,
+          },
+        };
+        changed = true;
+      }
+      if (changed) {
+        syncTasks.push(savePostToFirestore(nextPost).catch(() => {}));
+        return nextPost;
       }
       return p;
     });
@@ -4010,25 +4569,42 @@ export default function App() {
 
     // Sync user's comments author info
     const updatedComments = comments.map((c) => {
-      if (
-        (c.authorId && c.authorId === user.id) ||
-        c.authorHandle === `@${user.username}` ||
-        c.authorName === user.name
-      ) {
+      const commentHandleLower = (c.authorHandle || "").replace(/^@+/, "").trim().toLowerCase();
+      const isOwnComment =
+        isOwnedAuthorId(c.authorId) ||
+        (!c.authorId &&
+          ((oldHandleLower && commentHandleLower === oldHandleLower) ||
+            (oldName && c.authorName === oldName)));
+      if (isOwnComment) {
         const newComment = {
           ...c,
           authorId: c.authorId || user.id,
-          authorName: updated.name,
-          authorHandle: `@${updated.username}`,
-          authorAvatar: updated.avatar,
+          authorName: cleanName,
+          authorHandle: `@${cleanUsername}`,
+          authorAvatar: cleanAvatar,
         };
-        saveCommentToFirestore(newComment);
+        syncTasks.push(saveCommentToFirestore(newComment).catch(() => {}));
         return newComment;
       }
       return c;
     });
     setComments(updatedComments);
     localStorage.setItem("ualbber_comments", JSON.stringify(updatedComments));
+
+    // Sync ownerName on fan pages owned by this user
+    const updatedPages = pages.map((pg) => {
+      if (isOwnedAuthorId(pg.ownerId) && pg.ownerName !== cleanName) {
+        const nextPage = { ...pg, ownerName: cleanName };
+        syncTasks.push(savePageToFirestore(nextPage).catch(() => {}));
+        return nextPage;
+      }
+      return pg;
+    });
+    setPages(updatedPages);
+
+    if (syncTasks.length > 0) {
+      await Promise.allSettled(syncTasks);
+    }
   };
 
   const handleDeleteComment = async (commentId: string, postId?: string) => {
@@ -4440,10 +5016,7 @@ export default function App() {
               if (targetUser) {
                 const targetReceived = targetUser.receivedFriendRequests || [];
                 if (!targetReceived.includes(preparedUser.id)) {
-                  await saveUserToFirestore({
-                    ...targetUser,
-                    receivedFriendRequests: [...targetReceived, preparedUser.id],
-                  }).catch(() => {});
+                  await addFriendRequestToTargetUser(targetUid, preparedUser.id).catch(() => {});
                 }
               }
               const freqNotif: Notification = {
@@ -4746,9 +5319,11 @@ export default function App() {
             // ignore storage errors
           }
         }
-        queueMicrotask(() => {
-          usersToPersist.forEach((u) => void saveUserToFirestore(u));
-        });
+        if (checkIsAdmin(currentUser)) {
+          queueMicrotask(() => {
+            usersToPersist.forEach((u) => void saveUserToFirestore(u, true));
+          });
+        }
       }
     }, 1500);
 
@@ -4813,6 +5388,9 @@ export default function App() {
       return (
         <CreatePostPage
           initialPost={editingPost}
+          initialDraft={editingDraft}
+          draftCount={postDrafts.length}
+          onSaveDraft={handleSaveDraft}
           quotedPost={quotedPostForCreate}
           onClearQuotedPost={() => setQuotedPostForCreate(null)}
           allUsers={allUsers}
@@ -4822,10 +5400,18 @@ export default function App() {
           onBack={() => {
             setIsCreatePostPageOpen(false);
             setEditingPost(null);
+            setEditingDraft(null);
             setCreatePostPageId(null);
             setQuotedPostForCreate(null);
           }}
-          onSubmitPost={handleSavePostFromPage}
+          onSubmitPost={async (payload) => {
+            await handleSavePostFromPage(payload);
+            if (editingDraft?.id) {
+              await deletePostDraftFromFirestore(editingDraft.id);
+              setPostDrafts((prev) => prev.filter((d) => d.id !== editingDraft.id));
+              setEditingDraft(null);
+            }
+          }}
         />
       );
     }
@@ -4965,7 +5551,7 @@ export default function App() {
                       loadedSegmentsCount * FEED_SEGMENT_SIZE
                     );
                     const shouldShowAds =
-                      membershipConfig.membershipEnabled && !currentRealUser.isPlus;
+                      membershipConfig.membershipEnabled && !getPlanLimits(currentRealUser).adFree;
 
                     return (
                       <>
@@ -5282,6 +5868,11 @@ export default function App() {
               onRevokeOtherSessions={handleRevokeOtherSessions}
               onUpdateUserSecurity={handleUpdateUserSecurity}
               onOpenPlanPage={() => setActiveTab("plan")}
+              onOpenStudio={(tab) => {
+                setStudioInitialTab(tab || "appearance");
+                setIsStudioOpen(true);
+              }}
+              onTogglePinPost={handleTogglePinPost}
               onOpenHelp={() => handleOpenHelp("faq")}
               savedFolders={
                 Array.isArray(currentRealUser.savedFolders)
@@ -5338,8 +5929,14 @@ export default function App() {
         {activeTab === "plan" && membershipConfig.membershipEnabled && (
           <UalbberPlanPage
             user={currentRealUser}
+            planApplications={planApplications}
             onSubscribe={handleSubscribePlus}
+            onApplyPlan={handleApplyPlan}
             onToggleAutoRenew={handleTogglePlusAutoRenew}
+            onOpenStudio={() => {
+              setStudioInitialTab("appearance");
+              setIsStudioOpen(true);
+            }}
             onBack={() => setActiveTab("home")}
             onOpenHelp={() => handleOpenHelp("membership")}
           />
@@ -5382,6 +5979,9 @@ export default function App() {
               onUpdateFeedback={saveFeedbackToFirestore}
               onUpdatePage={handleUpdatePage}
               onDeletePage={handleDeletePage}
+              planApplications={planApplications}
+              onReviewPlanApplication={handleAdminReviewPlanApplication}
+              onSetUserTier={handleAdminSetUserTier}
             />
           ) : (
             <div className="bg-white rounded-3xl p-8 border border-slate-100 text-center space-y-3 shadow-xs my-6">
@@ -5902,14 +6502,39 @@ export default function App() {
           request={incomingDeviceRequests[0] || null}
           onRespond={async (requestId, decision) => {
             if (!user?.id) return;
-            await respondDeviceApprovalRequest(
-              user.id,
-              requestId,
-              decision,
-              getOrCreateDeviceId()
-            );
-            setIncomingDeviceRequests((prev) => prev.filter((r) => r.id !== requestId));
+            try {
+              await respondDeviceApprovalRequest(
+                user.id,
+                requestId,
+                decision,
+                getOrCreateDeviceId()
+              );
+              setIncomingDeviceRequests((prev) => prev.filter((r) => r.id !== requestId));
+            } catch (err) {
+              showToast(formatDeviceVerificationError(err), "error");
+            }
           }}
+        />
+      )}
+
+      {/* Creator & Official Management Studio */}
+      {isLoggedIn && !user.isGuest && (
+        <CreatorStudioPanel
+          isOpen={isStudioOpen}
+          initialTab={studioInitialTab}
+          user={currentRealUser}
+          allUsers={allUsers}
+          userPosts={userPosts}
+          drafts={postDrafts}
+          onClose={() => setIsStudioOpen(false)}
+          onSaveSettings={handleSaveCreatorSettings}
+          onLoadDraft={(draft) => {
+            setEditingPost(null);
+            setEditingDraft(draft);
+            setIsCreatePostPageOpen(true);
+          }}
+          onDeleteDraft={handleDeleteDraft}
+          onOpenPlan={() => setActiveTab("plan")}
         />
       )}
     </>

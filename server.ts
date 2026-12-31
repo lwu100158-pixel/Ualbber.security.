@@ -378,6 +378,85 @@ const getGeminiClient = () => {
   });
 };
 
+// Paid-feature Vertex AI client (default location: global)
+const getVertexAiClient = (): GoogleGenAI | null => {
+  if ((process.env.VERTEX_AI_ENABLED || "").toLowerCase() === "false") {
+    return null;
+  }
+
+  const httpOptions = {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  };
+
+  // 1) Express Mode via Vertex AI API key (do not mix with project/location)
+  const vertexApiKey = (process.env.VERTEX_AI_API_KEY || "").trim();
+  if (vertexApiKey) {
+    return new GoogleGenAI({
+      vertexai: true,
+      apiKey: vertexApiKey,
+      httpOptions,
+    });
+  }
+
+  const defaultProject = (
+    process.env.VERTEX_AI_PROJECT_ID ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    getFirebaseAppletConfig()?.projectId ||
+    ""
+  ).trim();
+  const location = (
+    process.env.VERTEX_AI_LOCATION ||
+    process.env.GOOGLE_CLOUD_LOCATION ||
+    "global"
+  ).trim();
+
+  // 2) Service Account JSON via secret env var
+  const rawServiceAccount = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (rawServiceAccount) {
+    try {
+      const credentials = JSON.parse(rawServiceAccount) as Record<string, unknown>;
+      const project =
+        defaultProject ||
+        (typeof credentials.project_id === "string" ? credentials.project_id.trim() : "");
+      if (!project) {
+        console.warn("Vertex AI skipped: missing project ID for service account.");
+        return null;
+      }
+      return new GoogleGenAI({
+        vertexai: true,
+        project,
+        location,
+        googleAuthOptions: { credentials },
+        httpOptions,
+      });
+    } catch {
+      console.warn("Vertex AI skipped: invalid service account JSON configuration.");
+      return null;
+    }
+  }
+
+  // 3) Application Default Credentials / credential file path
+  if (
+    (process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim() ||
+    (process.env.GOOGLE_GENAI_USE_VERTEXAI || "").toLowerCase() === "true"
+  ) {
+    if (!defaultProject) {
+      console.warn("Vertex AI skipped: missing project ID.");
+      return null;
+    }
+    return new GoogleGenAI({
+      vertexai: true,
+      project: defaultProject,
+      location,
+      httpOptions,
+    });
+  }
+
+  return null;
+};
+
 interface FirebaseAppletConfig {
   projectId: string;
   firestoreDatabaseId?: string;
@@ -678,26 +757,20 @@ app.post("/api/auth/send-otp", async (req, res) => {
   }
 });
 
-// Account Status Notification Email Endpoint (Ban / Mute / Unban / Unmute)
+// Account Status Notification Email Endpoint (Ban / Mute / Unban / Unmute — Admin only)
 app.post("/api/admin/notify-account-status", async (req, res) => {
   try {
-    const caller = await requireVerifiedCaller(req, res);
-    if (!caller) return;
-
-    if (!caller.isAdmin && !checkApiRateLimit(`acct_status_mail:${caller.uid}`, 5, 10 * 60 * 1000)) {
-      return res.status(429).json({ error: "發送通知過於頻繁，請稍後再試。" });
-    }
+    const adminCaller = await requireAdminRequest(req, res);
+    if (!adminCaller) return;
 
     const { email, userName, actionType, reason, siteUrl: customSiteUrl } = req.body || {};
     if (!email || typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       return res.status(400).json({ error: "請提供有效的用戶電子郵件地址" });
     }
 
-    const allowedActions = caller.isAdmin
-      ? new Set(["ban", "mute", "unban", "unmute"])
-      : new Set(["ban", "mute"]);
+    const allowedActions = new Set(["ban", "mute", "unban", "unmute"]);
     if (!allowedActions.has(String(actionType || ""))) {
-      return res.status(403).json({ error: "無權發送此類帳號狀態通知。" });
+      return res.status(400).json({ error: "無效的帳號狀態通知類型。" });
     }
 
     const cleanEmail = email.trim().toLowerCase();
@@ -1851,6 +1924,158 @@ async function fetchDuckDuckGoSearchResults(query: string): Promise<string> {
   return "";
 }
 
+// Creator Studio AI Assist (pro: thread summary / tone rewrite; max: brand voice / comment sentiment)
+app.post("/api/ai/studio-assist", async (req, res) => {
+  try {
+    const caller = await requireVerifiedCaller(req, res);
+    if (!caller) return;
+    if (!checkApiRateLimit(`studio_ai:${caller.uid}`, 20, 5 * 60 * 1000)) {
+      return res.status(429).json({ error: "操作稍微太頻繁了，請休息一下再試。" });
+    }
+
+    const mode = String(req.body?.mode || req.body?.action || "").trim();
+    const allowedModes = new Set([
+      "summarize_thread",
+      "rewrite_tone",
+      "brand_voice_draft",
+      "comment_sentiment",
+    ]);
+    if (!allowedModes.has(mode)) {
+      return res.status(400).json({ error: "不支援的協助類型。" });
+    }
+
+    // Verify caller's real plan tier from Firestore (never trust client-supplied tier)
+    const TIER_ORDER: Record<string, number> = { free: 0, plus: 1, pro: 2, max: 3 };
+    let actualTier: "free" | "plus" | "pro" | "max" = caller.isAdmin ? "max" : "free";
+    const fbCfg = getFirebaseAppletConfig();
+    if (!caller.isAdmin && fbCfg?.projectId) {
+      const dbId = fbCfg.firestoreDatabaseId || "(default)";
+      for (const candidateId of [caller.uid, `google_${caller.uid}`]) {
+        try {
+          const userDocUrl = `https://firestore.googleapis.com/v1/projects/${fbCfg.projectId}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(candidateId)}`;
+          const userRes = await fetch(userDocUrl, {
+            headers: { Authorization: `Bearer ${caller.idToken}` },
+          });
+          if (!userRes.ok) continue;
+          const docJson = (await userRes.json()) as {
+            fields?: Record<string, { stringValue?: string; booleanValue?: boolean }>;
+          };
+          const f = docJson.fields || {};
+          const rawTier = (f.planTier?.stringValue || "").toLowerCase().trim();
+          const isPlus = Boolean(f.isPlus?.booleanValue);
+          const expStr = f.plusExpiresAt?.stringValue;
+          const isExpired = expStr ? new Date(expStr).getTime() < Date.now() : false;
+          if (!isExpired) {
+            if (rawTier === "max" || rawTier === "pro" || rawTier === "plus") {
+              actualTier = rawTier;
+            } else if (isPlus) {
+              actualTier = "plus";
+            }
+          }
+          break;
+        } catch {
+          // try next candidate id
+        }
+      }
+    }
+
+    const requiredTier = mode === "brand_voice_draft" || mode === "comment_sentiment" ? "max" : "pro";
+    if ((TIER_ORDER[actualTier] || 0) < (TIER_ORDER[requiredTier] || 0)) {
+      return res.status(403).json({
+        error: `此功能為 ualbber ${requiredTier} 專屬，升級後即可使用。`,
+      });
+    }
+
+    const content = typeof req.body?.content === "string" ? req.body.content.slice(0, 4000).trim() : "";
+    const tone = typeof req.body?.tone === "string" ? req.body.tone.slice(0, 40).trim() : "自然親切";
+    const commentsRaw = Array.isArray(req.body?.comments) ? req.body.comments.slice(0, 40) : [];
+    const commentsText = commentsRaw
+      .map((c: unknown) => String(c || "").slice(0, 300).trim())
+      .filter(Boolean)
+      .join("\n- ");
+    const bvTone = typeof req.body?.brandVoice?.tone === "string" ? req.body.brandVoice.tone.slice(0, 80) : "";
+    const bvKeywords = typeof req.body?.brandVoice?.keywords === "string" ? req.body.brandVoice.keywords.slice(0, 120) : "";
+    const bvNotes = typeof req.body?.brandVoice?.styleNotes === "string" ? req.body.brandVoice.styleNotes.slice(0, 300) : "";
+
+    if (mode !== "comment_sentiment" && !content) {
+      return res.status(400).json({ error: "請先輸入文字內容再進行處理。" });
+    }
+    if (mode === "comment_sentiment" && !commentsText) {
+      return res.status(400).json({ error: "目前還沒有足夠的留言可以分析。" });
+    }
+
+    let prompt = "";
+    if (mode === "summarize_thread") {
+      prompt = `請用繁體中文為以下長篇貼文整理出 3 點精簡重點摘要，條理清楚、口氣自然，總長不超過 150 字：\n"""\n${content}\n"""`;
+    } else if (mode === "rewrite_tone") {
+      prompt = `請用繁體中文將以下貼文改寫成「${tone}」的語氣，保留原本核心意思，不要加多餘前綴或說明文字，直接輸出改寫後內容：\n"""\n${content}\n"""`;
+    } else if (mode === "brand_voice_draft") {
+      prompt = `請用繁體中文協助潤飾以下貼文，並自然符合這個品牌風格：\n- 品牌語氣：${bvTone || "專業親切"}\n- 常用關鍵詞：${bvKeywords || "無"}\n- 寫作提醒：${bvNotes || "保持清晰好讀"}\n\n原始貼文：\n"""\n${content}\n"""\n請直接輸出潤飾後的貼文內容，不要加多餘開場白。`;
+    } else {
+      prompt = `請用繁體中文分析以下社群留言的情緒與重點，輸出格式簡潔明瞭：\n1. 整體氛圍（估算正向／中立／負向比例）\n2. 大家最關心的 3 個重點\n3. 一句給作者的回覆建議\n\n留言內容：\n- ${commentsText}`;
+    }
+
+    let outputText = "";
+
+    // Primary (paid features only): Vertex AI (global)
+    const vertexAi = getVertexAiClient();
+    if (vertexAi) {
+      try {
+        const vertexModel = (process.env.VERTEX_AI_MODEL || "gemini-3.6-flash").trim();
+        const resp = await aiRateLimiter.enqueue("gemini", () =>
+          vertexAi.models.generateContent({
+            model: vertexModel,
+            contents: prompt,
+          })
+        );
+        if (resp?.text) outputText = resp.text.trim();
+      } catch (err: any) {
+        console.warn("studio-assist vertex warning:", err?.message || err);
+      }
+    }
+
+    // Fallback: Pollinations.ai
+    if (!outputText) {
+      try {
+        const pRes = await fetch("https://text.pollinations.ai/", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({
+            messages: [
+              {
+                role: "system",
+                content: "你是一個擅長社群文案整理與潤飾的繁體中文編輯助手，請直接給出符合要求的結果，不要加入多餘前綴或技術說明。",
+              },
+              { role: "user", content: prompt },
+            ],
+            model: "openai",
+            seed: Math.floor(Date.now() % 100000),
+          }),
+        });
+        if (pRes.ok) {
+          const pText = (await pRes.text()).trim();
+          const lower = pText.toLowerCase();
+          if (pText && !lower.startsWith("<!doctype") && !lower.startsWith("<html")) {
+            outputText = pText;
+          }
+        }
+      } catch (err: any) {
+        console.warn("studio-assist pollinations fallback warning:", err?.message || err);
+      }
+    }
+
+    if (!outputText) {
+      return res.status(503).json({ error: "智慧寫作助手暫時忙碌中，請稍後再試。" });
+    }
+
+    return res.json({ result: outputText, tier: actualTier });
+  } catch (err) {
+    console.error("studio-assist error:", err);
+    return res.status(500).json({ error: "處理時發生問題，請稍後再試。" });
+  }
+});
+
 // AI Mention Endpoint (@ualbber.ai)
 app.post("/api/ai-mention", async (req, res) => {
   try {
@@ -2195,18 +2420,21 @@ const RECAPTCHA_ENTERPRISE_CLOUD_API_KEY = RAW_RECAPTCHA_API_KEY.startsWith("6L"
 const RECAPTCHA_ENTERPRISE_SITE_KEY = (
   process.env.RECAPTCHA_ENTERPRISE_SITE_KEY ||
   process.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY ||
-  "6LfhTkcuAAAAALv3_0yA0RWuPyH51Ut4TSk8bXMJ"
+  ""
 ).trim();
 const RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY = (
   process.env.RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY ||
   process.env.VITE_RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY ||
   (RAW_RECAPTCHA_API_KEY.startsWith("6L") ? RAW_RECAPTCHA_API_KEY : "") ||
-  "6LflTkcuAAAAAPCLTPReu7_qreX8sy9TFrFKhuW0"
+  ""
 ).trim();
-const RECAPTCHA_ENTERPRISE_PROJECT_ID =
+const RECAPTCHA_ENTERPRISE_PROJECT_ID = (
   process.env.RECAPTCHA_ENTERPRISE_PROJECT_ID ||
   process.env.GOOGLE_CLOUD_PROJECT ||
-  "nostop-516611";
+  ""
+).trim();
+const isRecaptchaCloudVerificationReady = (): boolean =>
+  Boolean(RECAPTCHA_ENTERPRISE_CLOUD_API_KEY && RECAPTCHA_ENTERPRISE_PROJECT_ID);
 
 type FraudAction = "login" | "register" | "google_login" | "create_post";
 
@@ -2278,8 +2506,8 @@ const evaluateRecaptchaEnterprise = async (
   siteKeyOverride?: string
 ): Promise<{ checked: boolean; valid: boolean; score: number; reasons: string[] }> => {
   const apiKey = RECAPTCHA_ENTERPRISE_CLOUD_API_KEY;
-  if (!apiKey || !token) {
-    return { checked: false, valid: true, score: 0.7, reasons: [] };
+  if (!apiKey || !RECAPTCHA_ENTERPRISE_PROJECT_ID || !token) {
+    return { checked: false, valid: false, score: 0, reasons: ["RECAPTCHA_NOT_CONFIGURED"] };
   }
 
   try {
@@ -2301,13 +2529,13 @@ const evaluateRecaptchaEnterprise = async (
 
     if (!response.ok) {
       console.warn("reCAPTCHA Enterprise HTTP warning:", response.status);
-      return { checked: false, valid: true, score: 0.7, reasons: [] };
+      return { checked: false, valid: false, score: 0, reasons: [`HTTP_${response.status}`] };
     }
 
     const data = (await response.json()) as any;
     const valid = Boolean(data?.tokenProperties?.valid);
     const score =
-      typeof data?.riskAnalysis?.score === "number" ? data.riskAnalysis.score : 0.5;
+      typeof data?.riskAnalysis?.score === "number" ? data.riskAnalysis.score : 0;
     const reasons: string[] = Array.isArray(data?.riskAnalysis?.reasons)
       ? data.riskAnalysis.reasons
       : [];
@@ -2315,7 +2543,7 @@ const evaluateRecaptchaEnterprise = async (
     return { checked: true, valid, score, reasons };
   } catch (err) {
     console.warn("reCAPTCHA Enterprise assessment error:", err);
-    return { checked: false, valid: true, score: 0.7, reasons: [] };
+    return { checked: false, valid: false, score: 0, reasons: ["ASSESSMENT_ERROR"] };
   }
 };
 
@@ -2409,13 +2637,14 @@ app.get("/api/security/device-location", async (req, res) => {
   }
 });
 
-// Expose public reCAPTCHA Site Keys (never exposes server API keys)
+// Expose public reCAPTCHA Site Keys only when backend verification is configured
 app.get("/api/security/config", (_req, res) => {
+  const cloudReady = isRecaptchaCloudVerificationReady();
   res.json({
-    scoreSiteKey: RECAPTCHA_ENTERPRISE_SITE_KEY,
-    checkboxSiteKey: RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY,
-    hasCheckboxSiteKey: Boolean(RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY),
-    hasCloudApiKey: Boolean(RECAPTCHA_ENTERPRISE_CLOUD_API_KEY),
+    scoreSiteKey: cloudReady ? RECAPTCHA_ENTERPRISE_SITE_KEY : "",
+    checkboxSiteKey: cloudReady ? RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY : "",
+    hasCheckboxSiteKey: Boolean(cloudReady && RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY),
+    hasCloudApiKey: cloudReady,
   });
 });
 
@@ -2480,8 +2709,16 @@ app.post("/api/security/verify-challenge", async (req, res) => {
   const { challengeId, answer, action, recaptchaToken, challengeType, siteKey } = req.body || {};
   const safeAction = String(action || "login");
 
-  // Option A: Native Google reCAPTCHA Enterprise Checkbox verification
+  // Option A: Native Google reCAPTCHA Enterprise Checkbox verification (fail-closed)
   if (challengeType === "checkbox" || (recaptchaToken && !answer)) {
+    if (!isRecaptchaCloudVerificationReady()) {
+      return res.status(400).json({
+        verified: false,
+        requireSvgFallback: true,
+        error: "企業驗證服務尚未啟用，請改用伺服器圖形驗證碼完成驗證。",
+      });
+    }
+
     const cleanToken = typeof recaptchaToken === "string" ? recaptchaToken.trim() : "";
     if (cleanToken.length < 20) {
       return res.status(400).json({
@@ -2498,22 +2735,21 @@ app.post("/api/security/verify-challenge", async (req, res) => {
       });
     }
 
-    if (RECAPTCHA_ENTERPRISE_CLOUD_API_KEY) {
-      const targetSiteKey =
-        (typeof siteKey === "string" && siteKey.trim().startsWith("6L") && siteKey.trim()) ||
-        RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY ||
-        RECAPTCHA_ENTERPRISE_SITE_KEY;
-      const assessment = await evaluateRecaptchaEnterprise(
-        cleanToken,
-        safeAction,
-        targetSiteKey
-      );
-      if (assessment.checked && (!assessment.valid || assessment.score < 0.3)) {
-        return res.status(400).json({
-          verified: false,
-          error: "Google 安全驗證未通過，請重新勾選或改用圖形驗證碼",
-        });
-      }
+    const targetSiteKey =
+      (typeof siteKey === "string" && siteKey.trim().startsWith("6L") && siteKey.trim()) ||
+      RECAPTCHA_ENTERPRISE_CHECKBOX_SITE_KEY ||
+      RECAPTCHA_ENTERPRISE_SITE_KEY;
+    const assessment = await evaluateRecaptchaEnterprise(
+      cleanToken,
+      safeAction,
+      targetSiteKey
+    );
+    if (!assessment.checked || !assessment.valid || assessment.score < 0.3) {
+      return res.status(400).json({
+        verified: false,
+        requireSvgFallback: !assessment.checked,
+        error: "Google 安全驗證未通過，請重新勾選或改用圖形驗證碼",
+      });
     }
 
     usedNonces.set(tokenDigest, Date.now() + 5 * 60 * 1000);
@@ -2526,7 +2762,7 @@ app.post("/api/security/verify-challenge", async (req, res) => {
   }
 
   // Option B: If Cloud API key verified a strong score-based Enterprise token alongside fallback
-  if (recaptchaToken && RECAPTCHA_ENTERPRISE_CLOUD_API_KEY) {
+  if (recaptchaToken && isRecaptchaCloudVerificationReady()) {
     const assessment = await evaluateRecaptchaEnterprise(
       String(recaptchaToken),
       safeAction
@@ -2683,21 +2919,39 @@ app.post("/api/security/fraud-defense", async (req, res) => {
       });
     }
 
-    // 4. Evaluate Google reCAPTCHA Enterprise token if Cloud API Key is configured
+    // 4. Evaluate Google reCAPTCHA Enterprise token
+    //    - Unauthenticated actions (register) stay strictly fail-closed.
+    //    - Verified logged-in users creating normal posts (create_post) only get challenged
+    //      if Google returns a low score or the anti-spam rate/duplicate rules trigger below.
     let enterpriseScore = 0.85;
-    if (RECAPTCHA_ENTERPRISE_CLOUD_API_KEY) {
-      if (!token) {
-        return res.json({
-          allowed: false,
-          requireChallenge: true,
-          score: 0.1,
-          reason: "安全驗證憑證遺失，請完成真人驗證以確認不是機器人。",
-        });
-      }
-      const assessment = await evaluateRecaptchaEnterprise(token, safeAction);
-      if (assessment.checked) {
+    let verifiedPostCaller: VerifiedCaller | null = null;
+    if (safeAction === "create_post") {
+      const authResult = await verifyFirebaseCaller(req);
+      verifiedPostCaller = authResult.caller;
+    }
+    const postRateKey = verifiedPostCaller
+      ? `create_post:uid:${verifiedPostCaller.uid}`
+      : rateKey;
+    const effectiveState =
+      verifiedPostCaller
+        ? fraudRateStore.get(postRateKey) || { timestamps: [], recentContents: [] }
+        : state;
+
+    if (isRecaptchaCloudVerificationReady()) {
+      if (token) {
+        const assessment = await evaluateRecaptchaEnterprise(token, safeAction);
         enterpriseScore = assessment.score;
-        if (!assessment.valid || assessment.score < 0.5) {
+        if (safeAction === "create_post" && verifiedPostCaller) {
+          // For verified users posting normally, only challenge when Google clearly flags a low score
+          if (assessment.checked && assessment.valid && assessment.score < 0.5) {
+            return res.json({
+              allowed: false,
+              requireChallenge: true,
+              score: assessment.score,
+              reason: "系統偵測到異常或高風險操作特徵，請完成真人驗證以繼續。",
+            });
+          }
+        } else if (!assessment.checked || !assessment.valid || assessment.score < 0.5) {
           return res.json({
             allowed: false,
             requireChallenge: true,
@@ -2705,7 +2959,66 @@ app.post("/api/security/fraud-defense", async (req, res) => {
             reason: "系統偵測到異常或高風險操作特徵，請完成真人驗證以繼續。",
           });
         }
+      } else if (!(safeAction === "create_post" && verifiedPostCaller)) {
+        return res.json({
+          allowed: false,
+          requireChallenge: true,
+          score: 0.1,
+          reason: "安全驗證憑證遺失，請完成真人驗證以確認不是機器人。",
+        });
       }
+    }
+
+    // Use UID-scoped rate state for verified create_post requests
+    if (safeAction === "create_post" && verifiedPostCaller) {
+      const last60s = effectiveState.timestamps.filter((t) => now - t < 60 * 1000);
+      const last5m = effectiveState.timestamps.filter((t) => now - t < 5 * 60 * 1000);
+      const normalizedContent = (content || "").trim().toLowerCase();
+      const contentHash = normalizedContent
+        ? crypto.createHash("sha256").update(normalizedContent).digest("hex")
+        : "";
+      const hasDuplicateRecent =
+        contentHash &&
+        effectiveState.recentContents.some(
+          (item) => item.hash === contentHash && now - item.ts < 3 * 60 * 1000
+        );
+
+      if (last60s.length >= 2) {
+        return res.json({
+          allowed: false,
+          requireChallenge: true,
+          score: 0.25,
+          reason: "偵測到短時間高頻連續發文（1 分鐘內超過 2 篇），請完成真人驗證以防止大量刷文。",
+        });
+      }
+      if (last5m.length >= 5) {
+        return res.json({
+          allowed: false,
+          requireChallenge: true,
+          score: 0.25,
+          reason: "偵測到異常大量發文行為（5 分鐘內達上限），請先完成真人驗證。",
+        });
+      }
+      if (hasDuplicateRecent) {
+        return res.json({
+          allowed: false,
+          requireChallenge: true,
+          score: 0.2,
+          reason: "偵測到短時間重複發布相同內容，請完成真人驗證確認本人操作。",
+        });
+      }
+
+      effectiveState.timestamps.push(now);
+      if (contentHash) {
+        effectiveState.recentContents.push({ hash: contentHash, ts: now });
+      }
+      fraudRateStore.set(postRateKey, effectiveState);
+      return res.json({
+        allowed: true,
+        requireChallenge: false,
+        score: enterpriseScore,
+        source: token ? "recaptcha_enterprise" : "verified_user",
+      });
     }
 
     // 5. Sliding-window rate limit & anti-spam burst detection

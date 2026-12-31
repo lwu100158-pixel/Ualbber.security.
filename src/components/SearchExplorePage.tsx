@@ -27,6 +27,7 @@ import { formatHandle, checkIsGuest } from "../utils";
 import { PostCard } from "./PostCard";
 import { LegalFooter } from "./LegalFooter";
 import { TermTab } from "./TermsModal";
+import { getPlanLimits } from "../lib/planConfig";
 
 export type SearchTabType = "all" | "users" | "pages" | "posts" | "hashtags";
 
@@ -253,17 +254,19 @@ export const SearchExplorePage: React.FC<SearchExplorePageProps> = ({
   const tagQuery = cleanQuery.startsWith("#") ? cleanQuery.slice(1).trim() : cleanQuery;
   const isSearching = cleanQuery.length > 0;
 
-  // Search Results: Users (strictly exclude blocked, self, suspended, and guests)
+  // Search Results: Users (strictly exclude blocked, self, suspended, and guests; gentle tier boost)
   const matchedUsers = useMemo(() => {
     if (!isSearching) return [];
     const queryWithoutAt = cleanQuery.replace(/^@/, "");
-    return allUsers.filter((u) => {
-      if (u.id === currentUser.id || isUserBlocked(u.id) || isGuestUser(u)) return false;
-      const nameMatch = (u.name || "").toLowerCase().includes(cleanQuery) || (u.name || "").toLowerCase().includes(queryWithoutAt);
-      const usernameMatch = (u.username || "").toLowerCase().includes(queryWithoutAt);
-      const bioMatch = (u.bio || "").toLowerCase().includes(cleanQuery);
-      return nameMatch || usernameMatch || bioMatch;
-    });
+    return allUsers
+      .filter((u) => {
+        if (u.id === currentUser.id || isUserBlocked(u.id) || isGuestUser(u)) return false;
+        const nameMatch = (u.name || "").toLowerCase().includes(cleanQuery) || (u.name || "").toLowerCase().includes(queryWithoutAt);
+        const usernameMatch = (u.username || "").toLowerCase().includes(queryWithoutAt);
+        const bioMatch = (u.bio || "").toLowerCase().includes(cleanQuery);
+        return nameMatch || usernameMatch || bioMatch;
+      })
+      .sort((a, b) => getPlanLimits(b).searchBoost - getPlanLimits(a).searchBoost);
   }, [allUsers, cleanQuery, isSearching, blockedUserIds, currentUser]);
 
   // Search Results: Pages (exclude pages owned by blocked users)
@@ -280,17 +283,24 @@ export const SearchExplorePage: React.FC<SearchExplorePageProps> = ({
     });
   }, [approvedPages, cleanQuery, tagQuery, isSearching, blockedUserIds, allUsers, currentUser]);
 
-  // Search Results: Posts (exclude posts by blocked users)
+  // Search Results: Posts (exclude posts by blocked users; gentle tier boost)
   const matchedPosts = useMemo(() => {
     if (!isSearching) return [];
-    return posts.filter((p) => {
-      if (isUserBlocked(p.authorId)) return false;
-      const contentMatch = (p.content || "").toLowerCase().includes(cleanQuery);
-      const authorMatch = (p.authorName || "").toLowerCase().includes(cleanQuery) || (p.authorHandle || "").toLowerCase().includes(cleanQuery);
-      const pageMatch = (p.pageName || "").toLowerCase().includes(cleanQuery);
-      const tagMatch = Array.isArray(p.hashtags) && p.hashtags.some((t) => t.toLowerCase().includes(tagQuery));
-      return contentMatch || authorMatch || pageMatch || tagMatch;
-    });
+    return posts
+      .filter((p) => {
+        if (isUserBlocked(p.authorId)) return false;
+        const contentMatch = (p.content || "").toLowerCase().includes(cleanQuery);
+        const authorMatch = (p.authorName || "").toLowerCase().includes(cleanQuery) || (p.authorHandle || "").toLowerCase().includes(cleanQuery);
+        const pageMatch = (p.pageName || "").toLowerCase().includes(cleanQuery);
+        const tagMatch = Array.isArray(p.hashtags) && p.hashtags.some((t) => t.toLowerCase().includes(tagQuery));
+        return contentMatch || authorMatch || pageMatch || tagMatch;
+      })
+      .sort((a, b) => {
+        const ua = allUsers.find((u) => u.id === a.authorId);
+        const ub = allUsers.find((u) => u.id === b.authorId);
+        const diff = getPlanLimits(ub).searchBoost - getPlanLimits(ua).searchBoost;
+        return diff !== 0 ? diff : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
   }, [posts, cleanQuery, tagQuery, isSearching, blockedUserIds, allUsers, currentUser]);
 
   // Search Results: Hashtags

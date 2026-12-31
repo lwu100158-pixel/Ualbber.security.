@@ -109,17 +109,17 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   return (
     <div className="max-w-xl mx-auto p-4 space-y-4">
       {/* Header */}
-      <div className="flex items-center justify-between bg-white p-4 rounded-3xl border border-slate-100 shadow-xs">
-        <div className="flex items-center gap-2.5">
+      <div className="flex items-center justify-between gap-2.5 bg-white p-3.5 sm:p-4 rounded-3xl border border-slate-100 shadow-xs">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center font-bold shrink-0">
             <Bell className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-800">通知中心</h2>
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-800 leading-tight">通知中心</h2>
             {isAdmin && (
-              <span className="inline-flex items-center gap-1 text-[10px] bg-purple-100 text-purple-800 font-bold px-2 py-0.5 rounded-full">
-                <Crown className="w-3 h-3 text-purple-600" />
-                <span>ualbber 官方管理團隊</span>
+              <span className="inline-flex items-center gap-1 text-[10px] bg-purple-100 text-purple-800 font-bold px-2 py-0.5 rounded-full whitespace-nowrap mt-1 max-w-full">
+                <Crown className="w-3 h-3 text-purple-600 shrink-0" />
+                <span className="truncate">ualbber 官方管理團隊</span>
               </span>
             )}
           </div>
@@ -129,14 +129,14 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           type="button"
           onClick={handleManualMarkAllRead}
           disabled={unreadCount === 0}
-          className={`flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl transition-colors ${
+          className={`flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl transition-colors whitespace-nowrap shrink-0 ${
             unreadCount > 0
               ? "text-emerald-600 hover:text-emerald-700 bg-emerald-50 hover:bg-emerald-100 cursor-pointer"
               : "text-slate-400 bg-slate-100 cursor-default"
           }`}
         >
-          <CheckCheck className="w-3.5 h-3.5" />
-          <span>{unreadCount > 0 ? `全部已讀 (${unreadCount})` : "已全部已讀"}</span>
+          <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>{unreadCount > 0 ? `全部已讀 (${unreadCount})` : "全部已讀"}</span>
         </button>
       </div>
 
@@ -259,10 +259,10 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                   )}
                 </div>
 
-                <div className="flex-1 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-slate-800">{n.title}</h4>
-                    <span className="text-[10px] text-slate-400">
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <h4 className="text-xs font-bold text-slate-800 leading-snug min-w-0 break-words">{n.title}</h4>
+                    <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0 mt-0.5">
                       {new Date(n.createdAt).toLocaleTimeString([], {
                         hour: "2-digit",
                         minute: "2-digit",

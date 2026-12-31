@@ -41,9 +41,14 @@ import {
 import {
   DeviceApprovalPurpose,
   DeviceAuthRequest,
+  DevicePresenceRecord,
   createDeviceApprovalRequest,
+  ensureRtdbConnection,
+  formatDeviceVerificationError,
+  isTrustedDeviceOnlineAndLoggedIn,
   respondDeviceApprovalRequest,
   subscribeDeviceApprovalRequest,
+  subscribeTrustedDevicePresence,
 } from "../lib/deviceVerification";
 import { getOrCreateDeviceId } from "../lib/securitySession";
 
@@ -134,8 +139,12 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
     useState<MultiFactorResolver | null>(null);
   const activeTotpResolver = totpResolver || dynamicTotpResolver;
 
-  // RTDB Device Approval state
+  // RTDB Device Approval & Live Presence state
   const [activeRequest, setActiveRequest] = useState<DeviceAuthRequest | null>(null);
+  const [devicePresenceMap, setDevicePresenceMap] = useState<
+    Record<string, DevicePresenceRecord>
+  >({});
+  const [presenceLoaded, setPresenceLoaded] = useState(false);
   const deviceHandledRef = useRef(false);
 
   // Email link state
@@ -155,6 +164,20 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
   const otherTrustedDevices = (trustedDevices || []).filter(
     (d) => d.id !== currentDeviceId
   );
+  const onlineOtherTrustedDevices = otherTrustedDevices.filter((d) =>
+    isTrustedDeviceOnlineAndLoggedIn(devicePresenceMap[d.id])
+  );
+  const onlineAnyOtherDevice = (
+    Object.values(devicePresenceMap) as DevicePresenceRecord[]
+  ).filter(
+    (p) => p.deviceId !== currentDeviceId && isTrustedDeviceOnlineAndLoggedIn(p)
+  );
+  const availableOnlineCount =
+    otherTrustedDevices.length > 0
+      ? onlineOtherTrustedDevices.length
+      : onlineAnyOtherDevice.length;
+  const hasAnyOnlineTrustedDevice = availableOnlineCount > 0;
+
   const canUseDeviceVerify =
     !totpResolver &&
     Boolean(userId) &&
@@ -200,22 +223,50 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
     emailHandledRef.current = false;
   }, [isOpen, context, totpResolver, effectiveEmail, fbUser, hasGoogleProvider]);
 
+  // Subscribe to live trusted-device logged-in/online presence in RTDB
+  useEffect(() => {
+    if (!isOpen || !userId || !fbUser?.emailVerified) {
+      setDevicePresenceMap({});
+      setPresenceLoaded(false);
+      return;
+    }
+    ensureRtdbConnection();
+    const unsub = subscribeTrustedDevicePresence(
+      userId,
+      (map) => {
+        setDevicePresenceMap(map);
+        setPresenceLoaded(true);
+      },
+      () => {
+        setPresenceLoaded(true);
+      }
+    );
+    return () => unsub();
+  }, [isOpen, userId, fbUser?.emailVerified]);
+
   // Listen to RTDB device approval status
   useEffect(() => {
     if (!isOpen || !userId || !activeRequest?.id) return;
-    const unsub = subscribeDeviceApprovalRequest(userId, activeRequest.id, (req) => {
-      if (!req) return;
-      setActiveRequest(req);
-      if (req.status === "approved" && !deviceHandledRef.current) {
-        deviceHandledRef.current = true;
-        setInfoMsg("已收到受信任裝置的授權確認！正在完成驗證...");
-        window.setTimeout(() => {
-          void onVerifiedRef.current();
-        }, 450);
-      } else if (req.status === "denied") {
-        setErrorMsg("您的驗證請求已在受信任裝置端遭到拒絕。若非本人操作，建議檢查帳戶登入活動。");
+    const unsub = subscribeDeviceApprovalRequest(
+      userId,
+      activeRequest.id,
+      (req) => {
+        if (!req) return;
+        setActiveRequest(req);
+        if (req.status === "approved" && !deviceHandledRef.current) {
+          deviceHandledRef.current = true;
+          setInfoMsg("已收到受信任裝置的授權確認！正在完成驗證...");
+          window.setTimeout(() => {
+            void onVerifiedRef.current();
+          }, 450);
+        } else if (req.status === "denied") {
+          setErrorMsg("您的驗證請求已在受信任裝置端遭到拒絕。若非本人操作，建議檢查帳戶登入活動。");
+        }
+      },
+      (err) => {
+        setErrorMsg(formatDeviceVerificationError(err));
       }
-    });
+    );
     return () => unsub();
   }, [isOpen, userId, activeRequest?.id]);
 
@@ -298,12 +349,24 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
 
   const handleStartDeviceApproval = async () => {
     if (!userId) return;
+    if (!fbUser) {
+      setErrorMsg("尚未偵測到有效的登入狀態，請重新登入後再試。");
+      return;
+    }
+    if (presenceLoaded && !hasAnyOnlineTrustedDevice) {
+      setActiveMethod("choose");
+      setErrorMsg(
+        "目前沒有已登入且在線的受信任裝置。請先在受信任裝置登入帳號，或直接改用郵件驗證連結／Google 快速驗證。"
+      );
+      return;
+    }
     setActiveMethod("device");
     setErrorMsg("");
     setInfoMsg("");
     setIsBusy(true);
     deviceHandledRef.current = false;
     try {
+      ensureRtdbConnection();
       const req = await createDeviceApprovalRequest(
         userId,
         meta.purpose,
@@ -311,7 +374,7 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
       );
       setActiveRequest(req);
     } catch (err: any) {
-      setErrorMsg(err?.message || "無法建立裝置授權請求，請確認網路連線或改用其他驗證方式。");
+      setErrorMsg(formatDeviceVerificationError(err));
     } finally {
       setIsBusy(false);
     }
@@ -510,23 +573,39 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
                 <button
                   type="button"
                   onClick={handleStartDeviceApproval}
-                  className="w-full p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#FAF9F6] dark:bg-slate-800/60 hover:border-emerald-500 transition-all text-left flex items-center justify-between gap-4 cursor-pointer group"
+                  className={`w-full p-4 rounded-2xl border transition-all text-left flex items-center justify-between gap-4 cursor-pointer group ${
+                    presenceLoaded && !hasAnyOnlineTrustedDevice
+                      ? "border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-400"
+                      : "border-slate-200 dark:border-slate-800 bg-[#FAF9F6] dark:bg-slate-800/60 hover:border-emerald-500"
+                  }`}
                 >
                   <div className="flex items-center gap-3.5">
                     <div className="w-11 h-11 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                       <Smartphone className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
                         <span>使用受信任裝置授權</span>
-                        {device2faEnabled && (
+                        {!presenceLoaded ? (
+                          <span className="text-[11px] font-bold text-slate-400">
+                            檢查狀態中
+                          </span>
+                        ) : hasAnyOnlineTrustedDevice ? (
                           <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                            即時連線
+                            即時在線
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            裝置目前離線或已登出
                           </span>
                         )}
                       </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        向已登入的受信任裝置發送即時授權確認畫面（{Math.max(1, otherTrustedDevices.length || trustedDevices.length)} 台可用）
+                        {!presenceLoaded
+                          ? "正在確認受信任裝置是否處於登入狀態..."
+                          : hasAnyOnlineTrustedDevice
+                          ? `向已登入的受信任裝置發送即時確認畫面（${availableOnlineCount} 台在線）`
+                          : "請先在受信任裝置登入，或直接改用下方郵件／Google 驗證"}
                       </p>
                     </div>
                   </div>
@@ -675,6 +754,17 @@ export const AccountVerifyPage: React.FC<AccountVerifyPageProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {activeRequest?.status === "pending" &&
+                  presenceLoaded &&
+                  !hasAnyOnlineTrustedDevice && (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed">
+                        偵測到您的受信任裝置已登出或離線，可能無法即時收到確認畫面。請在該裝置重新登入，或點選下方「更換其他驗證方式」。
+                      </span>
+                    </div>
+                  )}
 
                 {activeRequest && (
                   <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 grid grid-cols-1 gap-2 text-xs text-slate-600 dark:text-slate-300">

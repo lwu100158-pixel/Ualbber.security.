@@ -10,6 +10,31 @@ export interface PushDeliveryResult {
   reason?: string;
 }
 
+const notifiedChatMsgIds = new Set<string>();
+const MAX_NOTIFIED_IDS = 500;
+
+export const hasNotifiedChatMessage = (msgId: string): boolean => {
+  if (!msgId) return true;
+  return notifiedChatMsgIds.has(msgId);
+};
+
+export const markChatMessageNotified = (msgId: string): void => {
+  if (!msgId) return;
+  notifiedChatMsgIds.add(msgId);
+  if (notifiedChatMsgIds.size > MAX_NOTIFIED_IDS) {
+    const first = notifiedChatMsgIds.values().next().value;
+    if (first) notifiedChatMsgIds.delete(first);
+  }
+};
+
+export const isPushNotificationUserEnabled = (): boolean => {
+  try {
+    return localStorage.getItem("push_notification_enabled") === "true";
+  } catch {
+    return false;
+  }
+};
+
 export const isNotificationApiSupported = (): boolean => {
   return typeof window !== "undefined" && "Notification" in window;
 };
@@ -29,7 +54,7 @@ export const requestPushNotificationPermission = async (): Promise<PushPermissio
     return {
       permission: "unsupported",
       inIframe,
-      error: "目前瀏覽器或裝置環境不支援系統桌面推播通知。",
+      error: "目前裝置環境未支援系統桌面通知。",
     };
   }
 
@@ -52,7 +77,7 @@ export const requestPushNotificationPermission = async (): Promise<PushPermissio
     return {
       permission: Notification.permission || "denied",
       inIframe,
-      error: err?.message || "無法呼叫瀏覽器推播權限視窗",
+      error: err?.message || "無法開啟通知設定視窗",
     };
   }
 };
@@ -63,7 +88,7 @@ export const deliverPushNotification = async (
   icon?: string
 ): Promise<PushDeliveryResult> => {
   if (!isNotificationApiSupported()) {
-    return { delivered: false, method: "unsupported", reason: "瀏覽器不支援桌面推播通知" };
+    return { delivered: false, method: "unsupported", reason: "目前環境未支援桌面通知" };
   }
 
   if (Notification.permission !== "granted") {
@@ -72,8 +97,8 @@ export const deliverPushNotification = async (
       method: "blocked",
       reason:
         Notification.permission === "denied"
-          ? "瀏覽器推播權限目前為封鎖狀態"
-          : "尚未取得瀏覽器推播權限",
+          ? "系統通知目前已關閉"
+          : "尚未開啟系統通知",
     };
   }
 
@@ -111,7 +136,7 @@ export const deliverPushNotification = async (
     return {
       delivered: false,
       method: "blocked",
-      reason: err?.message || "系統無法建立桌面通知",
+      reason: err?.message || "暫時無法建立桌面通知",
     };
   }
 };

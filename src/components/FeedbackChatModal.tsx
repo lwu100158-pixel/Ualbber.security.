@@ -6,12 +6,14 @@ import {
   MessageCircle,
   Tag,
   Image as ImageIcon,
+  Camera,
   Loader2,
   ShieldCheck,
   Sparkles,
   CheckCircle2,
   Clock,
   Settings,
+  Download,
 } from "lucide-react";
 import {
   ChatMessage,
@@ -30,8 +32,9 @@ import {
   subscribeFeedbackReplyTemplates,
 } from "../services/firestoreService";
 import { uploadFileToStorage } from "../lib/storageUpload";
-import { formatThreadsTime } from "../utils";
+import { formatThreadsTime, downloadImageFile } from "../utils";
 import { showToast } from "../lib/appDialog";
+import { CameraCaptureModal } from "./CameraCaptureModal";
 
 interface FeedbackChatModalProps {
   isOpen: boolean;
@@ -62,7 +65,15 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
       ? propTemplates
       : DEFAULT_FEEDBACK_REPLY_TEMPLATES
   );
-  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [zoomedImage, setZoomedImage] = useState<{ url: string; name: string } | null>(null);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+
+  const handleDownloadImage = async (url: string, name: string) => {
+    const ok = await downloadImageFile(url, name);
+    if (!ok) {
+      showToast("無法下載此圖片，請稍後再試。", "error");
+    }
+  };
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -83,11 +94,11 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
       setMessages([]);
       return;
     }
-    const unsub = subscribeFeedbackChatRtdb(feedback.id, (nextMsgs) => {
+    const unsub = subscribeFeedbackChatRtdb(feedback.id, feedback.userId, (nextMsgs) => {
       setMessages(nextMsgs);
     });
     return () => unsub();
-  }, [isOpen, feedback?.id]);
+  }, [isOpen, feedback?.id, feedback?.userId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,12 +109,12 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (zoomedImageUrl) setZoomedImageUrl(null);
+      if (zoomedImage) setZoomedImage(null);
       else onClose();
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [isOpen, zoomedImageUrl, onClose]);
+  }, [isOpen, zoomedImage, onClose]);
 
   if (!isOpen || !feedback) return null;
 
@@ -121,7 +132,7 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
         content,
         createdAt: new Date().toISOString(),
       };
-      await sendFeedbackChatMessageRtdb(feedback.id, msg);
+      await sendFeedbackChatMessageRtdb(feedback.id, feedback.userId, msg);
       if (overrideText === undefined) setDraft("");
 
       // Push in-app notification when admin replies in feedback chat
@@ -148,17 +159,13 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
     }
   };
 
-  const handleUploadImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadImageFile = async (file: File) => {
     if (!file.type.startsWith("image/")) {
       showToast("目前聊天頻道僅支援上傳圖片檔案。", "warning");
-      e.target.value = "";
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
       showToast("圖片大小不可超過 5MB。", "warning");
-      e.target.value = "";
       return;
     }
 
@@ -178,13 +185,19 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
         },
         createdAt: new Date().toISOString(),
       };
-      await sendFeedbackChatMessageRtdb(feedback.id, msg);
+      await sendFeedbackChatMessageRtdb(feedback.id, feedback.userId, msg);
     } catch (err: any) {
       showToast(err?.message || "圖片上傳失敗，請稍後再試。", "error");
     } finally {
       setIsUploadingImage(false);
-      e.target.value = "";
     }
+  };
+
+  const handleUploadImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await uploadImageFile(file);
   };
 
   const statusMeta =
@@ -274,19 +287,40 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
                 <span>反饋內容摘要</span>
               </div>
               <p className="whitespace-pre-wrap leading-relaxed">{feedback.content}</p>
-              {feedback.images && feedback.images.length > 0 && (
-                <div className="flex gap-2 pt-1 overflow-x-auto">
-                  {feedback.images.map((img, i) => (
-                    <img
-                      key={i}
-                      src={img}
-                      alt="回報附圖"
-                      onClick={() => setZoomedImageUrl(img)}
-                      className="w-14 h-14 object-cover rounded-lg border border-slate-200 cursor-pointer"
-                    />
-                  ))}
-                </div>
-              )}
+              {feedback.images && feedback.images.length > 0 && (() => {
+                const imgBaseName = ticketNumber ? `feedback-${ticketNumber.replace(/^#/, "")}` : `feedback-${feedback.id.slice(-6)}`;
+                return (
+                  <div className="flex gap-2 pt-1 overflow-x-auto">
+                    {feedback.images.map((img, i) => {
+                      const fileName = `${imgBaseName}-${i + 1}`;
+                      return (
+                        <div key={i} className="relative shrink-0">
+                          <img
+                            src={img}
+                            alt={`回報附圖 ${i + 1}`}
+                            onClick={() => setZoomedImage({ url: img, name: fileName })}
+                            className="w-16 h-16 object-cover rounded-lg border border-slate-200 cursor-pointer"
+                          />
+                          {isAdminView && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDownloadImage(img, fileName);
+                              }}
+                              className="absolute bottom-1 right-1 w-6 h-6 rounded-md bg-slate-900/75 hover:bg-emerald-600 text-white flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+                              title={`下載圖片 ${i + 1}`}
+                              aria-label={`下載圖片 ${i + 1}`}
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <p className="text-[11px] text-slate-400 pt-1">
                 輸入訊息即可開始即時對話。
               </p>
@@ -331,12 +365,36 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
                   }`}
                 >
                   {msg.attachment?.url && msg.attachment.type.startsWith("image/") ? (
-                    <img
-                      src={msg.attachment.url}
-                      alt={msg.attachment.name || "圖片"}
-                      onClick={() => setZoomedImageUrl(msg.attachment!.url)}
-                      className="max-w-full max-h-56 rounded-xl object-cover cursor-pointer hover:opacity-95"
-                    />
+                    <div className="relative group">
+                      <img
+                        src={msg.attachment.url}
+                        alt={msg.attachment.name || "圖片"}
+                        onClick={() =>
+                          setZoomedImage({
+                            url: msg.attachment!.url,
+                            name: msg.attachment!.name || `feedback-chat-${msg.id.slice(-6)}`,
+                          })
+                        }
+                        className="max-w-full max-h-56 rounded-xl object-cover cursor-pointer hover:opacity-95"
+                      />
+                      {isAdminView && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadImage(
+                              msg.attachment!.url,
+                              msg.attachment!.name || `feedback-chat-${msg.id.slice(-6)}`
+                            );
+                          }}
+                          className="absolute bottom-2 right-2 w-7 h-7 rounded-lg bg-slate-900/75 hover:bg-emerald-600 text-white flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+                          title="下載圖片"
+                          aria-label="下載圖片"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     msg.content
                   )}
@@ -410,6 +468,17 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setIsCameraOpen(true)}
+            disabled={isUploadingImage}
+            className="p-2.5 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            title="拍照傳送"
+            aria-label="拍照傳送"
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+
           <input
             ref={inputRef}
             type="text"
@@ -442,26 +511,50 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
       </div>
 
       {/* Image Lightbox */}
-      {zoomedImageUrl && (
+      {zoomedImage && (
         <div
           className="fixed inset-0 z-[160] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4"
-          onClick={() => setZoomedImageUrl(null)}
+          onClick={() => setZoomedImage(null)}
         >
-          <button
-            type="button"
-            onClick={() => setZoomedImageUrl(null)}
-            className="absolute top-4 right-4 text-white/85 hover:text-white bg-slate-800/70 p-2.5 rounded-full cursor-pointer"
+          <div
+            className="absolute top-4 right-4 flex items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
           >
-            <X className="w-6 h-6" />
-          </button>
+            {isAdminView && (
+              <button
+                type="button"
+                onClick={() => handleDownloadImage(zoomedImage.url, zoomedImage.name)}
+                className="inline-flex items-center gap-1.5 text-white bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2.5 rounded-full text-xs font-bold shadow-lg transition-colors cursor-pointer"
+                title="下載圖片"
+              >
+                <Download className="w-4 h-4" />
+                <span>下載圖片</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setZoomedImage(null)}
+              className="text-white/85 hover:text-white bg-slate-800/70 p-2.5 rounded-full cursor-pointer"
+              aria-label="關閉"
+            >
+              <X className="w-6 h-6" />
+            </button>
+          </div>
           <img
-            src={zoomedImageUrl}
+            src={zoomedImage.url}
             alt="放大檢視"
             className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           />
         </div>
       )}
+      <CameraCaptureModal
+        isOpen={isCameraOpen}
+        onClose={() => setIsCameraOpen(false)}
+        onCapture={(file) => {
+          void uploadImageFile(file);
+        }}
+      />
     </div>,
     document.body
   );

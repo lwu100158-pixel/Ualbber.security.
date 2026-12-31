@@ -96,6 +96,7 @@ export interface User {
   username: string;
   name: string;
   avatar: string;
+  banner?: string;
   birthDate: string | null;
   bio?: string;
   registeredAt: string;
@@ -133,13 +134,24 @@ export interface User {
   trustedDevices?: TrustedDevice[];
   device2faEnabled?: boolean;
   email2faEnabled?: boolean;
-  // Ualbber Plus Membership & AI Quota
+  // Ualbber Plan Membership & AI Quota (free / plus / pro / max)
   isPlus?: boolean;
+  planTier?: "free" | "plus" | "pro" | "max";
   plusPlan?: "monthly" | "yearly" | "free";
   plusSubscribedAt?: string;
   plusExpiresAt?: string;
   plusAutoRenew?: boolean;
   plusCanceledAt?: string;
+  isVerifiedOfficial?: boolean;
+  verifiedAt?: string;
+  avatarFrame?: "default" | "mint" | "sunset" | "ocean" | "royal" | "aurora";
+  profileThemeColor?: "emerald" | "sky" | "violet" | "rose" | "amber" | "slate";
+  creatorTag?: string;
+  pinnedPostIds?: string[];
+  officialLinks?: OfficialProfileLinks;
+  brandVoice?: BrandVoiceConfig;
+  autoReplyRules?: AutoReplyRule[];
+  teamMembers?: AccountTeamMember[];
   aiUsageDate?: string; // YYYY-MM-DD
   aiUsageCount?: number;
   // Saved Post Collection Folders
@@ -147,6 +159,68 @@ export interface User {
   // Terms acceptance tracking
   acceptedTermsVersion?: number;
   acceptedTermsAt?: string;
+}
+
+export interface OfficialProfileLinks {
+  website?: string;
+  websiteLabel?: string;
+  store?: string;
+  storeLabel?: string;
+  contact?: string;
+  contactLabel?: string;
+}
+
+export interface BrandVoiceConfig {
+  tone?: string;
+  keywords?: string;
+  styleNotes?: string;
+}
+
+export interface AutoReplyRule {
+  id: string;
+  keyword: string;
+  replyText: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface AccountTeamMember {
+  id: string;
+  userId?: string;
+  handle: string;
+  name: string;
+  role: "admin" | "editor" | "responder";
+  addedAt: string;
+}
+
+export interface PostDraft {
+  id: string;
+  authorId: string;
+  content: string;
+  hashtags?: string[];
+  imageUrl?: string;
+  videoUrl?: string;
+  visibility?: PostVisibility;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface PlanApplication {
+  id: string;
+  userId: string;
+  userName: string;
+  userHandle?: string;
+  requestedTier: "plus" | "pro" | "max";
+  billingCycle: "monthly" | "yearly";
+  orgName?: string;
+  officialSite?: string;
+  verificationNote?: string;
+  contactInfo?: string;
+  antiImpersonationPriority?: boolean;
+  status: "pending" | "approved" | "rejected";
+  reviewNote?: string;
+  createdAt: string;
+  reviewedAt?: string;
 }
 
 export interface SavedFolder {
@@ -245,6 +319,7 @@ export interface Post {
   visibility?: PostVisibility;
   isPrivate: boolean;
   createdAt: string;
+  editedAt?: string;
   likes: number;
   likedByMe: boolean;
   savedByMe: boolean;
@@ -253,6 +328,9 @@ export interface Post {
   reactions?: Record<string, ReactionType>;
   userReaction?: ReactionType;
   commentsCount: number;
+  viewCount?: number;
+  linkClickCount?: number;
+  sourceCounts?: Record<string, number>;
   moderation: PostModeration;
   sharedPost?: SharedPostSnippet;
 }
@@ -433,6 +511,7 @@ export interface FeedbackItem {
   repliedAt?: string;
   chatRoomId?: string;
   isPlus?: boolean;
+  planTier?: "free" | "plus" | "pro" | "max";
   priority?: "high" | "normal";
 }
 

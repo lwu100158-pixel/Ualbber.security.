@@ -312,10 +312,12 @@ export const subscribeUsersPresenceRtdb = (
   };
 };
 
-// ===== Feedback Support Chat Channels (chats/feedback_{feedbackId}/messages) =====
+// ===== Feedback Support Chat Channels (chats/feedback_{ownerUid}__{feedbackId}/messages) =====
 
-export const getFeedbackChatRoomId = (feedbackId: string): string =>
-  `feedback_${encodeRtdbKey(feedbackId)}`;
+export const getFeedbackChatRoomId = (feedbackId: string, ownerUserId?: string): string => {
+  const safeOwner = encodeRtdbKey(ownerUserId || auth.currentUser?.uid || "guest");
+  return `feedback_${safeOwner}__${encodeRtdbKey(feedbackId)}`;
+};
 
 const normalizeFeedbackChatMessage = (id: string, raw: any): ChatMessage => ({
   id: raw?.id || id,
@@ -352,6 +354,7 @@ const writeLocalFeedbackChat = (feedbackId: string, msgs: ChatMessage[]) => {
 
 export const sendFeedbackChatMessageRtdb = async (
   feedbackId: string,
+  ownerUserId: string,
   msg: ChatMessage
 ): Promise<void> => {
   const local = readLocalFeedbackChat(feedbackId);
@@ -360,7 +363,7 @@ export const sendFeedbackChatMessageRtdb = async (
   }
   if (!isRtdbReady()) return;
 
-  const roomId = getFeedbackChatRoomId(feedbackId);
+  const roomId = getFeedbackChatRoomId(feedbackId, ownerUserId);
   const cleanMsg = stripUndefined(msg);
   await set(
     ref(rtdb, `chats/${roomId}/messages/${encodeRtdbKey(msg.id)}`),
@@ -376,7 +379,7 @@ export const initFeedbackChatChannelRtdb = async (params: {
   content: string;
   ticketNumber?: string;
 }): Promise<string> => {
-  const roomId = getFeedbackChatRoomId(params.feedbackId);
+  const roomId = getFeedbackChatRoomId(params.feedbackId, params.userId);
   const now = Date.now();
   const ticketLabel = params.ticketNumber ? `（專案編號 ${params.ticketNumber}）` : "";
 
@@ -396,13 +399,14 @@ export const initFeedbackChatChannelRtdb = async (params: {
     createdAt: new Date(now + 100).toISOString(),
   };
 
-  await sendFeedbackChatMessageRtdb(params.feedbackId, systemMsg);
-  await sendFeedbackChatMessageRtdb(params.feedbackId, userOpeningMsg);
+  await sendFeedbackChatMessageRtdb(params.feedbackId, params.userId, systemMsg);
+  await sendFeedbackChatMessageRtdb(params.feedbackId, params.userId, userOpeningMsg);
   return roomId;
 };
 
 export const subscribeFeedbackChatRtdb = (
   feedbackId: string,
+  ownerUserId: string,
   onMessages: (msgs: ChatMessage[]) => void
 ): (() => void) => {
   const localMsgs = readLocalFeedbackChat(feedbackId);
@@ -418,7 +422,7 @@ export const subscribeFeedbackChatRtdb = (
     return () => {};
   }
 
-  const roomId = getFeedbackChatRoomId(feedbackId);
+  const roomId = getFeedbackChatRoomId(feedbackId, ownerUserId);
   const messagesQuery = query(
     ref(rtdb, `chats/${roomId}/messages`),
     orderByChild("createdAt"),

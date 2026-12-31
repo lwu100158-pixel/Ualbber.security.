@@ -37,18 +37,6 @@ service cloud.firestore {
       );
     }
 
-    function isProtectedAdminUserDoc(data) {
-      return data.get('isAdmin', false) == true || (
-        data.get('email', '') is string &&
-        data.get('email', '').lower() in [
-          'lwu100158@gmail.com',
-          'yifan.liu0808@gmail.com',
-          'admin@happi.com',
-          'admin@lifeora.com'
-        ]
-      );
-    }
-
     function isMatchedUid(id) {
       return isVerified() && (
         id == request.auth.uid ||
@@ -66,6 +54,43 @@ service cloud.firestore {
       );
     }
 
+    function selfIds() {
+      return [request.auth.uid, 'google_' + request.auth.uid];
+    }
+
+    function isOnlySelfIdListAdd(before, after) {
+      return before is list &&
+        after is list &&
+        after.size() <= 1000 &&
+        after.hasAll(before) &&
+        after.removeAll(before).removeAll(selfIds()).size() == 0;
+    }
+
+    function isOnlySelfIdListRemove(before, after) {
+      return before is list &&
+        after is list &&
+        before.hasAll(after) &&
+        before.removeAll(after).removeAll(selfIds()).size() == 0;
+    }
+
+    function isOnlySelfIdListDelta(before, after) {
+      return before is list &&
+        after is list &&
+        after.size() <= 1000 &&
+        after.removeAll(before).removeAll(selfIds()).size() == 0 &&
+        before.removeAll(after).removeAll(selfIds()).size() == 0;
+    }
+
+    function hasNoPrivateUserFields(data) {
+      return !data.keys().hasAny([
+        'email', 'birthDate', 'securitySessions', 'trustedDevices', 'knownDeviceIds',
+        'revokedSessionIds', 'sessionRevokedBefore', 'blockHistory',
+        'muteReason', 'mutedUntil', 'banReason', 'bannedUntil',
+        'totpSecret', 'email2faEnabled', 'device2faEnabled', 'loginAlertEnabled',
+        'blockedUserIds', 'personalization', 'brandVoice', 'autoReplyRules', 'teamMembers', 'password'
+      ]);
+    }
+
     function isPageOwner(pageId) {
       return isVerified() &&
         pageId is string &&
@@ -75,8 +100,10 @@ service cloud.firestore {
     }
 
     function userDocIsPlus(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId)) &&
-        get(/databases/$(database)/documents/users/$(userId)).data.get('isPlus', false) == true;
+      return exists(/databases/$(database)/documents/users/$(userId)) && (
+        get(/databases/$(database)/documents/users/$(userId)).data.get('isPlus', false) == true ||
+        get(/databases/$(database)/documents/users/$(userId)).data.get('planTier', 'free') in ['plus', 'pro', 'max']
+      );
     }
 
     function isValidUser(data) {
@@ -85,8 +112,16 @@ service cloud.firestore {
         data.name is string && data.name.size() <= 100 &&
         (!('isAdmin' in data) || data.isAdmin == false || isAdmin()) &&
         (!('isPlus' in data) || data.isPlus is bool) &&
+        (!('planTier' in data) || data.planTier in ['free', 'plus', 'pro', 'max']) &&
+        (!('isVerifiedOfficial' in data) || data.isVerifiedOfficial is bool) &&
+        (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 64)) &&
         (!('plusPlan' in data) || (data.plusPlan is string && data.plusPlan.size() <= 32)) &&
         (!('plusSubscribedAt' in data) || (data.plusSubscribedAt is string && data.plusSubscribedAt.size() <= 64)) &&
+        (!('plusExpiresAt' in data) || (data.plusExpiresAt is string && data.plusExpiresAt.size() <= 64)) &&
+        (!('avatarFrame' in data) || data.avatarFrame in ['default', 'mint', 'sunset', 'ocean', 'royal', 'aurora']) &&
+        (!('profileThemeColor' in data) || data.profileThemeColor in ['emerald', 'sky', 'violet', 'rose', 'amber', 'slate']) &&
+        (!('creatorTag' in data) || (data.creatorTag is string && data.creatorTag.size() <= 24)) &&
+        (!('pinnedPostIds' in data) || (data.pinnedPostIds is list && data.pinnedPostIds.size() <= 5)) &&
         (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
         (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
         (!('friends' in data) || (data.friends is list && data.friends.size() <= 1000)) &&
@@ -166,20 +201,21 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Users collection
+    // Users collection (public profile card only; private PII/security lives in /private/security)
     match /users/{userId} {
       allow read: if isVerified();
       allow create: if isVerified() && isValidId(userId) && isValidUser(incoming()) &&
-        !('password' in incoming()) && (
+        hasNoPrivateUserFields(incoming()) && (
         isAdmin() || (
           incoming().get('isAdmin', false) == false &&
           incoming().get('isPlus', false) == false &&
+          incoming().get('planTier', 'free') == 'free' &&
+          incoming().get('isVerifiedOfficial', false) == false &&
+          !('verifiedAt' in incoming()) &&
           incoming().get('plusPlan', 'free') == 'free' &&
           incoming().get('isBanned', false) == false &&
-          incoming().get('isMuted', false) == false && (
-            isMatchedUid(userId) ||
-            (incoming().get('email', '') is string && request.auth.token.email is string && incoming().get('email', '').lower() == request.auth.token.email.lower())
-          )
+          incoming().get('isMuted', false) == false &&
+          isMatchedUid(userId)
         )
       );
       allow update: if isVerified() && isValidId(userId) && isValidUser(incoming()) &&
@@ -188,19 +224,115 @@ service cloud.firestore {
         (
           isUserDocOwner(userId) &&
           !incoming().diff(existing()).affectedKeys().hasAny([
-            'isAdmin', 'isPlus', 'plusPlan', 'plusSubscribedAt',
+            'isAdmin', 'isPlus', 'planTier', 'plusPlan', 'plusSubscribedAt', 'plusExpiresAt',
+            'isVerifiedOfficial', 'verifiedAt',
             'isBanned', 'isMuted', 'bannedUntil', 'mutedUntil', 'banReason', 'muteReason', 'blockHistory'
-          ])
+          ]) &&
+          hasNoPrivateUserFields(incoming())
         ) ||
-        incoming().diff(existing()).affectedKeys().hasOnly(['receivedFriendRequests', 'friends', 'sentFriendRequests']) ||
         (
-          !isUserDocOwner(userId) &&
-          !isProtectedAdminUserDoc(existing()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['isMuted', 'muteReason', 'mutedUntil', 'isBanned', 'banReason', 'bannedUntil', 'blockHistory']) &&
-          (incoming().get('isMuted', false) == true || incoming().get('isBanned', false) == true)
+          // Add or cancel own friend request on target user
+          incoming().diff(existing()).affectedKeys().hasOnly(['receivedFriendRequests']) &&
+          isOnlySelfIdListDelta(
+            existing().get('receivedFriendRequests', []),
+            incoming().get('receivedFriendRequests', [])
+          )
+        ) ||
+        (
+          // Accept pending friend request from sender (only if caller was actually in sender's sentFriendRequests)
+          incoming().diff(existing()).affectedKeys().hasOnly(['sentFriendRequests', 'friends']) &&
+          existing().get('sentFriendRequests', []).hasAny(selfIds()) &&
+          isOnlySelfIdListRemove(
+            existing().get('sentFriendRequests', []),
+            incoming().get('sentFriendRequests', [])
+          ) &&
+          isOnlySelfIdListAdd(
+            existing().get('friends', []),
+            incoming().get('friends', [])
+          )
+        ) ||
+        (
+          // Unfriend: caller can only remove their own UID from target's friends
+          incoming().diff(existing()).affectedKeys().hasOnly(['friends']) &&
+          isOnlySelfIdListRemove(
+            existing().get('friends', []),
+            incoming().get('friends', [])
+          )
+        ) ||
+        (
+          // Self-deletion scrub: caller can only remove their own UID from friend/request lists
+          incoming().diff(existing()).affectedKeys().hasOnly(['receivedFriendRequests', 'friends', 'sentFriendRequests']) &&
+          isOnlySelfIdListRemove(existing().get('receivedFriendRequests', []), incoming().get('receivedFriendRequests', [])) &&
+          isOnlySelfIdListRemove(existing().get('friends', []), incoming().get('friends', [])) &&
+          isOnlySelfIdListRemove(existing().get('sentFriendRequests', []), incoming().get('sentFriendRequests', []))
         )
       );
       allow delete: if isVerified() && isValidId(userId) && (isUserDocOwner(userId) || isAdmin());
+
+      // Private PII & security metadata (owner + admin only)
+      match /private/{docId} {
+        allow read: if isVerified() && isValidId(userId) && (isMatchedUid(userId) || isAdmin());
+        allow create: if isVerified() && isValidId(userId) && docId == 'security' && (
+          isAdmin() || (
+            isMatchedUid(userId) &&
+            !incoming().keys().hasAny(['blockHistory', 'muteReason', 'mutedUntil', 'banReason', 'bannedUntil'])
+          )
+        );
+        allow update: if isVerified() && isValidId(userId) && docId == 'security' && (
+          isAdmin() || (
+            isMatchedUid(userId) &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['blockHistory', 'muteReason', 'mutedUntil', 'banReason', 'bannedUntil'])
+          )
+        );
+        allow delete: if isVerified() && isValidId(userId) && (isMatchedUid(userId) || isAdmin());
+      }
+    }
+
+    // Reports queue (reporters submit pending tickets; admins review and enforce penalties)
+    match /reports/{reportId} {
+      allow read: if isVerified() && (isMatchedUid(existing().reporterId) || isAdmin());
+      allow create: if isVerified() && isValidId(reportId) &&
+        incoming().id is string && incoming().id.size() > 0 && incoming().id.size() <= 128 &&
+        incoming().reporterId is string && incoming().reporterId.size() > 0 && incoming().reporterId.size() <= 128 &&
+        incoming().targetUserId is string && incoming().targetUserId.size() > 0 && incoming().targetUserId.size() <= 128 &&
+        incoming().status in ['pending', 'reviewed', 'resolved', 'dismissed'] &&
+        incoming().createdAt is string && incoming().createdAt.size() <= 64 && (
+          isAdmin() || (
+            isMatchedUid(incoming().reporterId) &&
+            incoming().status == 'pending'
+          )
+        );
+      allow update: if isVerified() && isValidId(reportId) && isAdmin();
+      allow delete: if isVerified() && isValidId(reportId) && isAdmin();
+    }
+
+    // Post drafts (strictly owner or admin only)
+    match /post_drafts/{draftId} {
+      allow read: if isVerified() && (isMatchedUid(existing().authorId) || isAdmin());
+      allow create: if isVerified() && isValidId(draftId) &&
+        incoming().id is string && incoming().id.size() > 0 && incoming().id.size() <= 128 &&
+        incoming().authorId is string && incoming().authorId.size() > 0 && incoming().authorId.size() <= 128 &&
+        incoming().content is string && incoming().content.size() <= 5000 &&
+        (isMatchedUid(incoming().authorId) || isAdmin());
+      allow update: if isVerified() && isValidId(draftId) &&
+        incoming().authorId == existing().authorId &&
+        (isMatchedUid(existing().authorId) || isAdmin());
+      allow delete: if isVerified() && isValidId(draftId) && (isMatchedUid(existing().authorId) || isAdmin());
+    }
+
+    // Membership & official verification applications (self-submit pending only; admin approves/rejects)
+    match /plan_applications/{appId} {
+      allow read: if isVerified() && (isMatchedUid(existing().userId) || isAdmin());
+      allow create: if isVerified() && isValidId(appId) &&
+        incoming().id is string && incoming().id.size() > 0 && incoming().id.size() <= 128 &&
+        incoming().userId is string && incoming().userId.size() > 0 && incoming().userId.size() <= 128 &&
+        incoming().requestedTier in ['plus', 'pro', 'max'] &&
+        incoming().billingCycle in ['monthly', 'yearly'] &&
+        incoming().status == 'pending' &&
+        incoming().createdAt is string && incoming().createdAt.size() <= 64 &&
+        (isMatchedUid(incoming().userId) || isAdmin());
+      allow update: if isVerified() && isValidId(appId) && isAdmin();
+      allow delete: if isVerified() && isValidId(appId) && isAdmin();
     }
 
     // Posts collection
@@ -222,7 +354,8 @@ service cloud.firestore {
         (existing().get('isPagePost', false) == true && isPageOwner(existing().get('pageId', ''))) ||
         incoming().diff(existing()).affectedKeys().hasOnly([
           'likes', 'likedByMe', 'likedUserIds', 'reactions', 'userReaction',
-          'savedByMe', 'savedUserIds', 'commentsCount', 'poll'
+          'savedByMe', 'savedUserIds', 'commentsCount', 'poll',
+          'viewCount', 'linkClickCount', 'sourceCounts'
         ]) ||
         (
           existing().get('isPagePost', false) == false &&

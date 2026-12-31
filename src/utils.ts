@@ -267,6 +267,74 @@ export function sanitizeSafeUrl(
   return undefined;
 }
 
+function inferImageExtension(url: string, mimeType?: string): string {
+  const mime = (mimeType || "").toLowerCase();
+  if (mime.includes("png")) return "png";
+  if (mime.includes("webp")) return "webp";
+  if (mime.includes("gif")) return "gif";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
+
+  const dataMatch = url.match(/^data:image\/([a-zA-Z0-9+.-]+);/);
+  if (dataMatch?.[1]) {
+    const sub = dataMatch[1].toLowerCase();
+    if (sub === "jpeg") return "jpg";
+    if (sub === "png" || sub === "webp" || sub === "gif" || sub === "jpg") return sub;
+  }
+
+  const pathMatch = url.split("?")[0].match(/\.([a-zA-Z0-9]{2,5})$/);
+  if (pathMatch?.[1]) {
+    const ext = pathMatch[1].toLowerCase();
+    if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
+      return ext === "jpeg" ? "jpg" : ext;
+    }
+  }
+  return "jpg";
+}
+
+function triggerAnchorDownload(href: string, filename: string): void {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  a.rel = "noopener noreferrer";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+export async function downloadImageFile(rawUrl: string, baseName = "feedback-image"): Promise<boolean> {
+  const safeUrl = sanitizeSafeUrl(rawUrl, true);
+  if (!safeUrl) return false;
+
+  const cleanedBase = baseName
+    .replace(/[\\/:*?"<>|#\s]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 60) || "feedback-image";
+
+  const buildFilename = (mimeType?: string) => {
+    const ext = inferImageExtension(safeUrl, mimeType);
+    return cleanedBase.toLowerCase().endsWith(`.${ext}`) ? cleanedBase : `${cleanedBase}.${ext}`;
+  };
+
+  if (safeUrl.startsWith("data:") || safeUrl.startsWith("blob:")) {
+    triggerAnchorDownload(safeUrl, buildFilename());
+    return true;
+  }
+
+  try {
+    const res = await fetch(safeUrl, { mode: "cors" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    triggerAnchorDownload(objectUrl, buildFilename(blob.type));
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    return true;
+  } catch {
+    // Fallback to direct anchor download when remote server blocks CORS blob fetches
+    triggerAnchorDownload(safeUrl, buildFilename());
+    return true;
+  }
+}
+
 export function checkIsGuest(user?: Partial<User> | { username?: string; id?: string; name?: string; isGuest?: boolean } | null): boolean {
   if (!user) return false;
   if (user.isGuest) return true;

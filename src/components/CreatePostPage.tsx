@@ -34,10 +34,13 @@ import {
 } from "lucide-react";
 import { extractHashtags } from "../data";
 import { compressImage, isDarkBgColor, formatHandle } from "../utils";
-import { Post, User, AttachmentItem, PollData, CardStyleConfig, PostVisibility, FanPage, SharedPostSnippet } from "../types";
+import { Post, PostDraft, User, AttachmentItem, PollData, CardStyleConfig, PostVisibility, FanPage, SharedPostSnippet } from "../types";
 import { MentionPopup, checkMentionTrigger } from "./MentionPopup";
 import { MutedUserModal } from "./MutedUserModal";
 import { uploadFileToStorage } from "../lib/storageUpload";
+import { formatUploadLimitLabel, getPlanLimits, hasPlanTier } from "../lib/planConfig";
+import { getAuthHeaders } from "../lib/apiAuth";
+import { FileText, Wand2 } from "lucide-react";
 
 interface CreatePostPageProps {
   onBack: () => void;
@@ -70,6 +73,9 @@ interface CreatePostPageProps {
     sharedPost?: SharedPostSnippet;
   }) => Promise<void>;
   initialPost?: Post | null;
+  initialDraft?: PostDraft | null;
+  draftCount?: number;
+  onSaveDraft?: (draft: Omit<PostDraft, "id" | "createdAt" | "updatedAt"> & { id?: string }) => Promise<void> | void;
   allUsers?: User[];
   onNavigateToNotifications?: () => void;
   quotedPost?: Post | null;
@@ -106,17 +112,25 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
   initialPageId,
   onSubmitPost,
   initialPost,
+  initialDraft,
+  draftCount = 0,
+  onSaveDraft,
   allUsers = [],
   onNavigateToNotifications,
   quotedPost,
   onClearQuotedPost,
 }) => {
   const isEditMode = !!initialPost;
-  const [content, setContent] = useState(initialPost ? initialPost.content : "");
-  const [selectedImage, setSelectedImage] = useState<string | undefined>(initialPost?.imageUrl);
-  const [videoUrl, setVideoUrl] = useState<string | undefined>(initialPost?.videoUrl);
+  const planLimits = getPlanLimits(user);
+  const canRewriteAi = hasPlanTier(user, "pro");
+  const canBrandVoiceAi = hasPlanTier(user, "max");
+  const [content, setContent] = useState(initialPost ? initialPost.content : initialDraft?.content || "");
+  const [selectedImage, setSelectedImage] = useState<string | undefined>(initialPost?.imageUrl || initialDraft?.imageUrl);
+  const [videoUrl, setVideoUrl] = useState<string | undefined>(initialPost?.videoUrl || initialDraft?.videoUrl);
   const [attachments, setAttachments] = useState<AttachmentItem[]>(initialPost?.attachments || []);
   const [currentQuotedPost, setCurrentQuotedPost] = useState<Post | null>(quotedPost || null);
+  const [isAiPolishing, setIsAiPolishing] = useState(false);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
   
   // Filter pages that current user owns or is an admin/editor of
   const myManageablePages = pages.filter(
@@ -334,17 +348,17 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
     });
   };
 
-  // 2. Video upload (Max 25MB Free / 50MB Plus)
+  // 2. Video upload (4-tier limit: 25MB / 50MB / 200MB / 1GB)
   const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const maxMb = user?.isPlus ? 50 : 25;
+    const maxMb = planLimits.postUploadLimitMb;
     const maxSizeBytes = maxMb * 1024 * 1024;
     if (file.size > maxSizeBytes) {
       showWarning(
         "檔案容量超過限制",
-        `目前方案的單一影片上傳上限為 ${maxMb}MB${user?.isPlus ? "" : "（升級 ualbber plus 可提升至 50MB）"}！您選取的影片為 ${(file.size / (1024 * 1024)).toFixed(1)}MB。`
+        `目前方案（${planLimits.name}）的單一影片上傳上限為 ${formatUploadLimitLabel(maxMb)}！您選取的影片為 ${(file.size / (1024 * 1024)).toFixed(1)}MB。升級方案可解鎖更大容量。`
       );
       e.target.value = "";
       return;
@@ -376,19 +390,19 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
     e.target.value = "";
   };
 
-  // 3. Attachment file upload (Max 25MB Free / 50MB Plus per file)
+  // 3. Attachment file upload (4-tier limit: 25MB / 50MB / 200MB / 1GB)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const maxMb = user?.isPlus ? 50 : 25;
+    const maxMb = planLimits.postUploadLimitMb;
     const maxSizeBytes = maxMb * 1024 * 1024;
 
     for (const file of Array.from(files) as File[]) {
       if (file.size > maxSizeBytes) {
         showWarning(
           "檔案容量超過限制",
-          `目前方案的檔案上傳上限為 ${maxMb}MB${user?.isPlus ? "" : "（升級 ualbber plus 可提升至 50MB）"}！「${file.name}」大小為 ${(file.size / (1024 * 1024)).toFixed(1)}MB。`
+          `目前方案（${planLimits.name}）的檔案上傳上限為 ${formatUploadLimitLabel(maxMb)}！「${file.name}」大小為 ${(file.size / (1024 * 1024)).toFixed(1)}MB。升級方案可解鎖更大容量。`
         );
         continue;
       }
@@ -512,6 +526,21 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
         showWarning(
           "排程時間必須在未來",
           "請選擇晚於目前時間至少 1 分鐘的日期與時間，或點擊「取消排程」改為立即發布。"
+        );
+        return;
+      }
+      if (planLimits.maxScheduleDays <= 0) {
+        showWarning(
+          "目前方案不支援排程發文",
+          "升級至 ualbber plus 以上即可使用排程發文功能（最長可排程 365 天）。"
+        );
+        return;
+      }
+      const maxFutureMs = Date.now() + planLimits.maxScheduleDays * 24 * 60 * 60 * 1000;
+      if (parsedMs > maxFutureMs) {
+        showWarning(
+          "超過排程天數上限",
+          `目前方案（${planLimits.name}）最長可排程 ${planLimits.maxScheduleDays} 天內發布。`
         );
         return;
       }
@@ -1182,6 +1211,137 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
                   #{tag}
                 </span>
               ))}
+            </div>
+          )}
+
+          {/* Tiered Writing & Draft Quick Bar */}
+          {!isEditMode && (
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onSaveDraft && user && (
+                  <button
+                    type="button"
+                    disabled={isSavingDraft || (!content.trim() && !selectedImage && !videoUrl)}
+                    onClick={async () => {
+                      if (!initialDraft && draftCount >= planLimits.maxDrafts) {
+                        showWarning(
+                          "草稿箱已滿",
+                          `目前方案（${planLimits.name}）最多可儲存 ${planLimits.maxDrafts} 篇草稿，升級可擴充容量。`
+                        );
+                        return;
+                      }
+                      setIsSavingDraft(true);
+                      try {
+                        await onSaveDraft({
+                          id: initialDraft?.id,
+                          authorId: user.id,
+                          content,
+                          hashtags: currentHashtags,
+                          imageUrl: selectedImage,
+                          videoUrl,
+                          visibility,
+                        });
+                        showToast("已儲存至草稿箱！", "success");
+                      } finally {
+                        setIsSavingDraft(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>{isSavingDraft ? "儲存中..." : `存草稿 (${draftCount}/${planLimits.maxDrafts})`}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isAiPolishing || !content.trim()}
+                  onClick={async () => {
+                    if (!canRewriteAi) {
+                      showWarning("PRO 專屬功能", "升級至 ualbber pro 以上即可使用語氣改寫功能。");
+                      return;
+                    }
+                    setIsAiPolishing(true);
+                    try {
+                      const headers = await getAuthHeaders(true);
+                      const resp = await fetch("/api/ai/studio-assist", {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify({
+                          mode: "rewrite_tone",
+                          content: content.trim(),
+                          tone: "自然親切、易讀且有互動感",
+                        }),
+                      });
+                      const data = await resp.json();
+                      if (!resp.ok || !data?.result) {
+                        showToast(data?.error || "改寫失敗，請稍後再試。", "error");
+                        return;
+                      }
+                      setContent(String(data.result));
+                      showToast("已完成語氣改寫！", "success");
+                    } catch {
+                      showToast("連線失敗，請稍後再試。", "error");
+                    } finally {
+                      setIsAiPolishing(false);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                    canRewriteAi
+                      ? "bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200"
+                      : "bg-slate-50 text-slate-400 border border-slate-200"
+                  }`}
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{isAiPolishing ? "處理中..." : "語氣改寫"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isAiPolishing || !content.trim()}
+                  onClick={async () => {
+                    if (!canBrandVoiceAi) {
+                      showWarning("MAX 專屬功能", "升級至 ualbber max 官方認證即可套用品牌風格記憶潤飾文案。");
+                      return;
+                    }
+                    setIsAiPolishing(true);
+                    try {
+                      const headers = await getAuthHeaders(true);
+                      const resp = await fetch("/api/ai/studio-assist", {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify({
+                          mode: "brand_voice_draft",
+                          content: content.trim(),
+                          brandVoice: user?.brandVoice,
+                        }),
+                      });
+                      const data = await resp.json();
+                      if (!resp.ok || !data?.result) {
+                        showToast(data?.error || "潤飾失敗，請稍後再試。", "error");
+                        return;
+                      }
+                      setContent(String(data.result));
+                      showToast("已套用品牌風格潤飾！", "success");
+                    } catch {
+                      showToast("連線失敗，請稍後再試。", "error");
+                    } finally {
+                      setIsAiPolishing(false);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                    canBrandVoiceAi
+                      ? "bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200"
+                      : "bg-slate-50 text-slate-400 border border-slate-200"
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>品牌風格</span>
+                </button>
+              </div>
+              <span className="text-[10px] font-bold text-slate-400">
+                單檔上限 {formatUploadLimitLabel(planLimits.postUploadLimitMb)}
+              </span>
             </div>
           )}
         </div>

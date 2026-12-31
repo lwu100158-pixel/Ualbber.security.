@@ -36,6 +36,7 @@ import { checkIsAdmin, formatHandle, formatThreadsTime, sanitizeSafeUrl } from "
 import { UserAvatarMenu } from "./UserAvatarMenu";
 import { MentionPopup, checkMentionTrigger } from "./MentionPopup";
 import { ReactionIcon, REACTION_META, REACTION_ORDER } from "./ReactionIcon";
+import { getPlanLimits } from "../lib/planConfig";
 
 interface CommentsFullScreenModalProps {
   isOpen: boolean;
@@ -263,8 +264,8 @@ export const CommentsFullScreenModal: React.FC<CommentsFullScreenModalProps> = (
             ? Object.keys(c.reactions).length
             : 0;
 
-    const isCommentAuthorPlus = (c: Comment): boolean => {
-      const author = allUsers?.find(
+    const findAuthor = (c: Comment): User | undefined =>
+      allUsers?.find(
         (u) =>
           (c.authorId && u.id === c.authorId) ||
           (u.username &&
@@ -273,8 +274,6 @@ export const CommentsFullScreenModal: React.FC<CommentsFullScreenModalProps> = (
               c.authorHandle.replace(/^@+/, "").toLowerCase()) ||
           (u.name && u.name.toLowerCase() === c.authorName?.toLowerCase())
       );
-      return Boolean(author?.isPlus);
-    };
 
     const groups = roots.map((root) => {
       const replies: CommentThreadItem[] = [];
@@ -311,8 +310,11 @@ export const CommentsFullScreenModal: React.FC<CommentsFullScreenModalProps> = (
         const ageHours = Math.max(0, (nowMs - getTime(g.root)) / (1000 * 60 * 60));
         const hotness = Math.log10(1 + engagement) * 10;
         const freshness = 8 * Math.exp(-ageHours / 24);
-        // Gentle Plus member boost (high-engagement or brand-new comments can still outrank)
-        const plusBoost = isCommentAuthorPlus(g.root) ? 3.5 : 0;
+        // Gentle tiered member boost (high-engagement or brand-new comments can still outrank)
+        const commentAuthor = findAuthor(g.root);
+        const plusBoost = commentAuthor
+          ? getPlanLimits(commentAuthor).commentBoost
+          : 0;
         return hotness + freshness + plusBoost;
       };
       groups.sort((a, b) => {
@@ -612,51 +614,62 @@ export const CommentsFullScreenModal: React.FC<CommentsFullScreenModalProps> = (
         {/* Header */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <UserAvatarMenu
-              user={{
-                id:
-                  commentUser?.id ||
-                  c.authorId ||
-                  (c.authorHandle ? c.authorHandle : c.authorName),
-                name: c.authorName,
-                avatar: c.authorAvatar,
-                handle: c.authorHandle,
-                email: commentUser?.email,
-                isAdmin: isCommentAdmin,
-              }}
-              isProtected={isCommentAdmin}
-              currentUserId={currentUserId}
-              isBlocked={isCommentBlocked(c)}
-              onViewProfile={onViewProfile}
-              onToggleBlock={onToggleBlock}
-              onOpenReport={(u) => onOpenReport(u, post)}
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
-                  {c.authorName}
-                </span>
-                {isCommentAdmin && (
-                  <Crown
-                    className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0"
-                    title="官方人員"
+            {(() => {
+              const liveCommentName = commentUser?.name || c.authorName;
+              const liveCommentHandle = commentUser?.username
+                ? `@${commentUser.username.replace(/^@+/, "")}`
+                : c.authorHandle;
+              const liveCommentAvatar = commentUser?.avatar || c.authorAvatar;
+              return (
+                <>
+                  <UserAvatarMenu
+                    user={{
+                      id:
+                        commentUser?.id ||
+                        c.authorId ||
+                        (liveCommentHandle ? liveCommentHandle : liveCommentName),
+                      name: liveCommentName,
+                      avatar: liveCommentAvatar,
+                      handle: liveCommentHandle,
+                      email: commentUser?.email,
+                      isAdmin: isCommentAdmin,
+                    }}
+                    isProtected={isCommentAdmin}
+                    currentUserId={currentUserId}
+                    isBlocked={isCommentBlocked(c)}
+                    onViewProfile={onViewProfile}
+                    onToggleBlock={onToggleBlock}
+                    onOpenReport={(u) => onOpenReport(u, post)}
                   />
-                )}
-                {c.authorHandle && (
-                  <span className="text-[11px] text-slate-400 truncate">
-                    {formatHandle(c.authorHandle)}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <span>{formatThreadsTime(c.createdAt)}</span>
-                {depth === 0 && replyCount > 0 && (
-                  <span className="text-emerald-600 font-semibold">
-                    · {replyCount} 則回覆
-                  </span>
-                )}
-              </div>
-            </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
+                        {liveCommentName}
+                      </span>
+                      {isCommentAdmin && (
+                        <Crown
+                          className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0"
+                          title="官方人員"
+                        />
+                      )}
+                      {liveCommentHandle && (
+                        <span className="text-[11px] text-slate-400 truncate">
+                          {formatHandle(liveCommentHandle)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                      <span>{formatThreadsTime(c.createdAt)}</span>
+                      {depth === 0 && replyCount > 0 && (
+                        <span className="text-emerald-600 font-semibold">
+                          · {replyCount} 則回覆
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
           {canDeleteThisComment && (
@@ -954,33 +967,55 @@ export const CommentsFullScreenModal: React.FC<CommentsFullScreenModalProps> = (
           {/* Original Post Context Summary */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-2xs">
             <div className="flex items-start gap-3">
-              <img
-                src={
-                  post.pageAvatar ||
-                  post.authorAvatar ||
-                  "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
-                }
-                alt={post.pageName || post.authorName}
-                className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    {post.pageName || post.authorName}
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    {formatHandle(post.pageHandle || post.authorHandle)}
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    · {formatThreadsTime(post.createdAt)}
-                  </span>
-                </div>
-                {post.content && (
-                  <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed whitespace-pre-wrap break-words">
-                    {post.content}
-                  </p>
-                )}
-              </div>
+            {(() => {
+              const isPostPg = Boolean(post.isPagePost || post.pageId);
+              const livePostUser = !isPostPg
+                ? allUsers.find(
+                    (u) =>
+                      u.id === post.authorId ||
+                      (u.id || "").replace(/^google_/, "") === (post.authorId || "").replace(/^google_/, "")
+                  )
+                : undefined;
+              const summaryName = isPostPg
+                ? post.pageName || post.authorName
+                : livePostUser?.name || post.authorName;
+              const summaryHandle = isPostPg
+                ? post.pageHandle || post.authorHandle
+                : livePostUser?.username
+                ? `@${livePostUser.username.replace(/^@+/, "")}`
+                : post.authorHandle;
+              const summaryAvatar =
+                (isPostPg ? post.pageAvatar : livePostUser?.avatar) ||
+                post.authorAvatar ||
+                "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80";
+              return (
+                <>
+                  <img
+                    src={summaryAvatar}
+                    alt={summaryName}
+                    className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {summaryName}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {formatHandle(summaryHandle)}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        · {formatThreadsTime(post.createdAt)}
+                      </span>
+                    </div>
+                    {post.content && (
+                      <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed whitespace-pre-wrap break-words">
+                        {post.content}
+                      </p>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
               {post.imageUrl && (
                 <img
                   src={post.imageUrl}

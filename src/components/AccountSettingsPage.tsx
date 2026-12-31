@@ -48,6 +48,11 @@ import {
 import { AccountVerifyPage } from "./AccountVerifyPage";
 import { SensitiveActionType } from "./SensitiveActionVerifyModal";
 import {
+  DevicePresenceRecord,
+  isTrustedDeviceOnlineAndLoggedIn,
+  subscribeTrustedDevicePresence,
+} from "../lib/deviceVerification";
+import {
   validateTimeLimitMinutes,
   getTimeLimitBounds,
   PRESET_AVATARS,
@@ -157,6 +162,19 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   const [twoFaError, setTwoFaError] = useState("");
   const [twoFaSuccess, setTwoFaSuccess] = useState("");
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const [trustedPresenceMap, setTrustedPresenceMap] = useState<
+    Record<string, DevicePresenceRecord>
+  >({});
+
+  useEffect(() => {
+    if (!isOpen || !user?.id || user.isGuest || !auth.currentUser?.emailVerified) {
+      return;
+    }
+    const unsub = subscribeTrustedDevicePresence(user.id, (map) => {
+      setTrustedPresenceMap(map);
+    });
+    return () => unsub();
+  }, [isOpen, user?.id, user?.isGuest]);
 
   const startTotpEnrollRef = useRef<(() => Promise<void>) | null>(null);
   const onCloseRef = useRef(onClose);
@@ -1631,16 +1649,38 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
                       <div className="space-y-2.5">
                         {trustedDeviceList.map((dev) => {
                           const isThisDevice = isSameTrustedDevice(dev);
+                          const presenceRec = trustedPresenceMap[dev.id];
+                          const isLiveOnline =
+                            isThisDevice ||
+                            isTrustedDeviceOnlineAndLoggedIn(presenceRec);
                           return (
                             <div
                               key={dev.id}
                               className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3"
                             >
                               <div className="min-w-0">
-                                <p className="text-xs font-bold text-slate-900 truncate">
-                                  {dev.label}
-                                  {isThisDevice ? "（目前這台裝置）" : ""}
-                                </p>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <p className="text-xs font-bold text-slate-900 truncate">
+                                    {dev.label}
+                                    {isThisDevice ? "（目前這台裝置）" : ""}
+                                  </p>
+                                  <span
+                                    className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                                      isLiveOnline
+                                        ? "text-emerald-600"
+                                        : "text-slate-400"
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${
+                                        isLiveOnline
+                                          ? "bg-emerald-500"
+                                          : "bg-slate-300"
+                                      }`}
+                                    />
+                                    {isLiveOnline ? "在線・已登入" : "已登出／離線"}
+                                  </span>
+                                </div>
                                 <p className="text-[11px] text-slate-500 truncate mt-0.5">
                                   {dev.location || dev.timezone || "未知位置"}
                                   {dev.ip ? ` · IP ${dev.ip}` : ""} ·{" "}

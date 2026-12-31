@@ -8,12 +8,15 @@ import {
   updateDoc,
   deleteDoc,
   deleteField,
+  arrayUnion,
+  arrayRemove,
+  increment,
   query,
   where,
   limit,
 } from "firebase/firestore";
 import { db, auth } from "../firebase";
-import { Post, Comment, Notification, User, FeedbackItem, ChatTheme, FanPage, ReactionType, MembershipConfig, TermsConfig } from "../types";
+import { Post, Comment, Notification, User, FeedbackItem, ChatTheme, FanPage, ReactionType, MembershipConfig, TermsConfig, PostDraft, PlanApplication } from "../types";
 import { DEFAULT_TERMS_CONFIG, normalizeTermsConfig } from "../lib/termsDefaults";
 
 export enum OperationType {
@@ -405,27 +408,188 @@ export const markAllNotificationsReadInFirestore = async (notifications: Notific
   });
 };
 
-// Sync User
-export const saveUserToFirestore = async (user: User) => {
-  if (!isFirebaseAuthenticated()) return;
+// Fields stored exclusively in users/{userId}/private/security (owner + admin read/write only)
+const PRIVATE_USER_FIELDS = [
+  "email",
+  "birthDate",
+  "securitySessions",
+  "trustedDevices",
+  "knownDeviceIds",
+  "revokedSessionIds",
+  "sessionRevokedBefore",
+  "blockHistory",
+  "muteReason",
+  "mutedUntil",
+  "banReason",
+  "bannedUntil",
+  "totpSecret",
+  "email2faEnabled",
+  "device2faEnabled",
+  "loginAlertEnabled",
+  "blockedUserIds",
+  "personalization",
+  "brandVoice",
+  "autoReplyRules",
+  "teamMembers",
+] as const;
+
+const ADMIN_ONLY_PENALTY_FIELDS = new Set<string>([
+  "blockHistory",
+  "muteReason",
+  "mutedUntil",
+  "banReason",
+  "bannedUntil",
+]);
+
+const splitUserPublicAndPrivate = (user: User) => {
+  const { password: _removedPassword, ...rest } = user as any;
+  const cleanAll = sanitizeForFirestore(rest) as Record<string, any>;
+  const publicData: Record<string, any> = {};
+  const privateData: Record<string, any> = {};
+  const privateKeySet = new Set<string>(PRIVATE_USER_FIELDS as unknown as string[]);
+
+  Object.entries(cleanAll).forEach(([k, v]) => {
+    if (privateKeySet.has(k)) {
+      privateData[k] = v;
+    } else {
+      publicData[k] = v;
+    }
+  });
+
+  // Explicitly clear private fields from public doc so legacy copies are scrubbed on save
+  PRIVATE_USER_FIELDS.forEach((field) => {
+    publicData[field] = deleteField();
+  });
+
+  if (!user.isMuted || user.muteReason === undefined) {
+    privateData.muteReason = deleteField();
+  }
+  if (!user.isMuted || user.mutedUntil === undefined) {
+    privateData.mutedUntil = deleteField();
+  }
+  if (!user.isBanned || user.banReason === undefined) {
+    privateData.banReason = deleteField();
+  }
+  if (!user.isBanned || user.bannedUntil === undefined) {
+    privateData.bannedUntil = deleteField();
+  }
+
+  return { publicData, privateData };
+};
+
+const isCurrentAuthUserId = (userId: string): boolean => {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !userId) return false;
+  return userId === uid || userId === `google_${uid}`;
+};
+
+const isCurrentAuthAdminEmail = (): boolean => {
+  const email = (auth.currentUser?.email || "").toLowerCase();
+  if (!auth.currentUser?.emailVerified || !email) return false;
+  return [
+    "lwu100158@gmail.com",
+    "yifan.liu0808@gmail.com",
+    "admin@happi.com",
+    "admin@lifeora.com",
+  ].includes(email);
+};
+
+// Sync User (splits public profile and private security doc)
+export const saveUserToFirestore = async (user: User, isAdminWrite = false) => {
+  if (!isFirebaseAuthenticated() || !user?.id) return;
   try {
-    const { password: _removedPassword, ...userWithoutPassword } = user;
-    const cleanUser = sanitizeForFirestore(userWithoutPassword) as Record<string, any>;
-    if (!user.isMuted || user.muteReason === undefined) {
-      cleanUser.muteReason = deleteField();
+    const { publicData, privateData } = splitUserPublicAndPrivate(user);
+    const canWriteAdminPenalty = isAdminWrite || isCurrentAuthAdminEmail();
+    const filteredPrivate: Record<string, any> = {};
+    Object.entries(privateData).forEach(([k, v]) => {
+      if (!canWriteAdminPenalty && ADMIN_ONLY_PENALTY_FIELDS.has(k)) {
+        return;
+      }
+      filteredPrivate[k] = v;
+    });
+
+    await setDoc(doc(db, "users", user.id), publicData, { merge: true });
+
+    if (Object.keys(filteredPrivate).length > 0 && (isCurrentAuthUserId(user.id) || canWriteAdminPenalty)) {
+      await setDoc(doc(db, "users", user.id, "private", "security"), filteredPrivate, { merge: true });
     }
-    if (!user.isMuted || user.mutedUntil === undefined) {
-      cleanUser.mutedUntil = deleteField();
-    }
-    if (!user.isBanned || user.banReason === undefined) {
-      cleanUser.banReason = deleteField();
-    }
-    if (!user.isBanned || user.bannedUntil === undefined) {
-      cleanUser.bannedUntil = deleteField();
-    }
-    await setDoc(doc(db, "users", user.id), cleanUser, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.id}`);
+  }
+};
+
+// Targeted minimal friend-list delta updates (so Firestore rules strictly verify self-UID only)
+export const addFriendRequestToTargetUser = async (targetUserId: string, myUserId: string) => {
+  if (!isFirebaseAuthenticated() || !targetUserId || !myUserId) return;
+  try {
+    await updateDoc(doc(db, "users", targetUserId), {
+      receivedFriendRequests: arrayUnion(myUserId),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+  }
+};
+
+export const removeFriendRequestFromTargetUser = async (targetUserId: string, myUserId: string) => {
+  if (!isFirebaseAuthenticated() || !targetUserId || !myUserId) return;
+  try {
+    await updateDoc(doc(db, "users", targetUserId), {
+      receivedFriendRequests: arrayRemove(myUserId),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+  }
+};
+
+export const acceptFriendRequestOnSenderUser = async (senderUserId: string, myUserId: string) => {
+  if (!isFirebaseAuthenticated() || !senderUserId || !myUserId) return;
+  try {
+    await updateDoc(doc(db, "users", senderUserId), {
+      sentFriendRequests: arrayRemove(myUserId),
+      friends: arrayUnion(myUserId),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${senderUserId}`);
+  }
+};
+
+export const removeSelfFromTargetFriends = async (targetUserId: string, myUserId: string) => {
+  if (!isFirebaseAuthenticated() || !targetUserId || !myUserId) return;
+  try {
+    await updateDoc(doc(db, "users", targetUserId), {
+      friends: arrayRemove(myUserId),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+  }
+};
+
+export interface ReportTicket {
+  id: string;
+  reporterId: string;
+  reporterName: string;
+  targetUserId: string;
+  targetUserName: string;
+  targetUserHandle?: string;
+  category: string;
+  detailReason?: string;
+  reportedContent?: string;
+  reportedImageUrl?: string;
+  isViolation?: boolean;
+  suggestedPenaltyType?: string;
+  suggestedPenaltyDays?: number;
+  aiReason?: string;
+  stage?: string;
+  status: "pending" | "reviewed" | "resolved" | "dismissed";
+  createdAt: string;
+}
+
+export const saveReportTicketToFirestore = async (ticket: ReportTicket) => {
+  if (!isFirebaseAuthenticated() || !ticket?.id) return;
+  try {
+    await setDoc(doc(db, "reports", ticket.id), sanitizeForFirestore(ticket), { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `reports/${ticket.id}`);
   }
 };
 
@@ -435,7 +599,18 @@ export const fetchUserFromFirestore = async (userId: string): Promise<User | nul
     const docRef = doc(db, "users", userId);
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
-      return docSnap.data() as User;
+      const publicUser = docSnap.data() as User;
+      if (isCurrentAuthUserId(userId) || isCurrentAuthAdminEmail()) {
+        try {
+          const privSnap = await getDoc(doc(db, "users", userId, "private", "security"));
+          if (privSnap.exists()) {
+            return { ...publicUser, ...(privSnap.data() as Partial<User>) };
+          }
+        } catch {
+          // ignore if private doc doesn't exist yet or isn't readable
+        }
+      }
+      return publicUser;
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `users/${userId}`);
@@ -458,30 +633,93 @@ export const fetchAllUsersFromFirestore = async (): Promise<User[]> => {
   }
 };
 
-export const subscribeAllUsers = (onUpdate: (users: User[]) => void) => {
+export const subscribeAllUsers = (
+  onUpdate: (users: User[]) => void,
+  options?: { currentUserId?: string; isAdmin?: boolean }
+) => {
   if (!isFirebaseAuthenticated()) {
     return () => {};
   }
+  const currentUserId = options?.currentUserId || "";
+  const isAdmin = Boolean(options?.isAdmin || isCurrentAuthAdminEmail());
+  let latestPublicUsers: User[] = [];
+  let ownPrivateData: Partial<User> | null = null;
+  const adminPrivateCache = new Map<string, Partial<User>>();
+
+  const emitMerged = () => {
+    const merged = latestPublicUsers.map((u) => {
+      if (u.id === currentUserId && ownPrivateData) {
+        return { ...u, ...ownPrivateData };
+      }
+      if (isAdmin && adminPrivateCache.has(u.id)) {
+        return { ...u, ...adminPrivateCache.get(u.id) };
+      }
+      return u;
+    });
+    onUpdate(merged);
+  };
+
+  let unsubOwnPrivate: (() => void) | null = null;
+  if (currentUserId && (isCurrentAuthUserId(currentUserId) || isAdmin)) {
+    unsubOwnPrivate = onSnapshot(
+      doc(db, "users", currentUserId, "private", "security"),
+      (privSnap) => {
+        ownPrivateData = privSnap.exists() ? (privSnap.data() as Partial<User>) : null;
+        if (latestPublicUsers.length > 0) emitMerged();
+      },
+      () => {
+        // ignore if doc missing or permission denied
+      }
+    );
+  }
+
   const usersCollection = query(collection(db, "users"), limit(300));
-  return onSnapshot(
+  const unsubPublic = onSnapshot(
     usersCollection,
     (snapshot) => {
       const users: User[] = [];
       snapshot.forEach((docSnap) => {
         users.push(docSnap.data() as User);
       });
-      onUpdate(users);
+      latestPublicUsers = users;
+      emitMerged();
+
+      if (isAdmin && users.length > 0) {
+        const missingIds = users
+          .map((u) => u.id)
+          .filter((id) => id && id !== currentUserId && !adminPrivateCache.has(id));
+        if (missingIds.length > 0) {
+          void Promise.allSettled(
+            missingIds.map(async (uid) => {
+              const snap = await getDoc(doc(db, "users", uid, "private", "security"));
+              if (snap.exists()) {
+                adminPrivateCache.set(uid, snap.data() as Partial<User>);
+              } else {
+                adminPrivateCache.set(uid, {});
+              }
+            })
+          ).then(() => {
+            emitMerged();
+          });
+        }
+      }
     },
     (error) => {
       handleFirestoreError(error, OperationType.LIST, "users");
       onUpdate([]);
     }
   );
+
+  return () => {
+    unsubPublic();
+    if (unsubOwnPrivate) unsubOwnPrivate();
+  };
 };
 
 export const deleteUserFromFirestore = async (userId: string) => {
   if (!isFirebaseAuthenticated()) return;
   try {
+    await deleteDoc(doc(db, "users", userId, "private", "security")).catch(() => {});
     await deleteDoc(doc(db, "users", userId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${userId}`);
@@ -894,18 +1132,40 @@ export const subscribeUser = (userId: string, onUpdate: (user: User) => void) =>
   if (!isFirebaseAuthenticated()) {
     return () => {};
   }
-  const docRef = doc(db, "users", userId);
-  return onSnapshot(
-    docRef,
+  let publicData: User | null = null;
+  let privateData: Partial<User> | null = null;
+  const emit = () => {
+    if (publicData) {
+      onUpdate({ ...publicData, ...(privateData || {}) });
+    }
+  };
+  const unsubPublic = onSnapshot(
+    doc(db, "users", userId),
     (docSnap) => {
       if (docSnap.exists()) {
-        onUpdate(docSnap.data() as User);
+        publicData = docSnap.data() as User;
+        emit();
       }
     },
     (error) => {
       handleFirestoreError(error, OperationType.GET, `users/${userId}`);
     }
   );
+  let unsubPrivate: (() => void) | null = null;
+  if (isCurrentAuthUserId(userId) || isCurrentAuthAdminEmail()) {
+    unsubPrivate = onSnapshot(
+      doc(db, "users", userId, "private", "security"),
+      (privSnap) => {
+        privateData = privSnap.exists() ? (privSnap.data() as Partial<User>) : null;
+        emit();
+      },
+      () => {}
+    );
+  }
+  return () => {
+    unsubPublic();
+    if (unsubPrivate) unsubPrivate();
+  };
 };
 
 // Feedback Helpers
@@ -1268,4 +1528,151 @@ export const subscribeFeedbackReplyTemplates = (
     }
   );
 };
+
+// ===== Post Analytics Counters (views, link clicks, traffic sources) =====
+export const incrementPostViewInFirestore = async (
+  postId: string,
+  source: "feed" | "search" | "profile" | "share" = "feed"
+) => {
+  if (!isFirebaseAuthenticated() || !postId) return;
+  try {
+    await updateDoc(doc(db, "posts", postId), {
+      viewCount: increment(1),
+      [`sourceCounts.${source}`]: increment(1),
+    });
+  } catch {
+    // Non-critical analytics metric — silently skip on failure
+  }
+};
+
+export const incrementPostLinkClickInFirestore = async (postId: string) => {
+  if (!isFirebaseAuthenticated() || !postId) return;
+  try {
+    await updateDoc(doc(db, "posts", postId), {
+      linkClickCount: increment(1),
+    });
+  } catch {
+    // Non-critical analytics metric — silently skip on failure
+  }
+};
+
+// ===== Post Drafts (owner-only) =====
+export const savePostDraftToFirestore = async (draft: PostDraft) => {
+  if (!isFirebaseAuthenticated() || !draft?.id) return;
+  try {
+    await setDoc(doc(db, "post_drafts", draft.id), sanitizeForFirestore(draft), { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `post_drafts/${draft.id}`);
+    throw err;
+  }
+};
+
+export const deletePostDraftFromFirestore = async (draftId: string) => {
+  if (!isFirebaseAuthenticated() || !draftId) return;
+  try {
+    await deleteDoc(doc(db, "post_drafts", draftId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `post_drafts/${draftId}`);
+  }
+};
+
+export const subscribePostDrafts = (
+  userId: string,
+  onUpdate: (drafts: PostDraft[]) => void
+) => {
+  if (!isFirebaseAuthenticated() || !userId) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, "post_drafts"),
+    where("authorId", "==", userId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: PostDraft[] = [];
+      snapshot.forEach((docSnap) => {
+        items.push({ ...(docSnap.data() as PostDraft), id: docSnap.id });
+      });
+      items.sort(
+        (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
+      );
+      onUpdate(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, "post_drafts");
+    }
+  );
+};
+
+// ===== Plan Upgrade & Official Verification Applications =====
+export const savePlanApplicationToFirestore = async (app: PlanApplication) => {
+  if (!isFirebaseAuthenticated() || !app?.id) return;
+  try {
+    await setDoc(doc(db, "plan_applications", app.id), sanitizeForFirestore(app), { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `plan_applications/${app.id}`);
+    throw err;
+  }
+};
+
+export const subscribePlanApplications = (
+  onUpdate: (apps: PlanApplication[]) => void,
+  options?: { userId?: string; isAdmin?: boolean }
+) => {
+  if (!isFirebaseAuthenticated()) {
+    onUpdate([]);
+    return () => {};
+  }
+  const col = collection(db, "plan_applications");
+  const q = options?.isAdmin
+    ? query(col, limit(200))
+    : options?.userId
+    ? query(col, where("userId", "==", options.userId), limit(50))
+    : null;
+  if (!q) {
+    onUpdate([]);
+    return () => {};
+  }
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: PlanApplication[] = [];
+      snapshot.forEach((docSnap) => {
+        items.push({ ...(docSnap.data() as PlanApplication), id: docSnap.id });
+      });
+      items.sort((a, b) => {
+        if (Boolean(a.antiImpersonationPriority) !== Boolean(b.antiImpersonationPriority)) {
+          return a.antiImpersonationPriority ? -1 : 1;
+        }
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+      onUpdate(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, "plan_applications");
+    }
+  );
+};
+
+export const updatePlanApplicationStatusInFirestore = async (
+  appId: string,
+  status: "approved" | "rejected",
+  reviewNote?: string
+) => {
+  if (!isFirebaseAuthenticated() || !appId) return;
+  try {
+    await updateDoc(doc(db, "plan_applications", appId), {
+      status,
+      reviewNote: (reviewNote || "").slice(0, 500),
+      reviewedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `plan_applications/${appId}`);
+    throw err;
+  }
+};
+
 

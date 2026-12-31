@@ -34,7 +34,14 @@ try {
 
 export const auth = initializedAuth;
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId || "(default)");
-export const rtdb = getDatabase(app);
+const resolvedDatabaseUrl =
+  (firebaseConfig as { databaseURL?: string }).databaseURL ||
+  (firebaseConfig.projectId
+    ? `https://${firebaseConfig.projectId}-default-rtdb.firebaseio.com`
+    : undefined);
+export const rtdb = resolvedDatabaseUrl
+  ? getDatabase(app, resolvedDatabaseUrl)
+  : getDatabase(app);
 export const storage = getStorage(app);
 
 async function testConnection() {

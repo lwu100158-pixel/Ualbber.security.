@@ -40,7 +40,7 @@ export const Navigation: React.FC<NavigationProps> = ({
       icon: Bell,
       badge: unreadNotificationsCount,
     },
-    ...(membershipEnabled ? [{ id: "plan" as ActiveTab, label: "Plus", icon: Sparkles }] : []),
+    ...(membershipEnabled ? [{ id: "plan" as ActiveTab, label: "方案", icon: Sparkles }] : []),
     { id: "profile", label: "個人", icon: UserIcon },
     ...(isAdmin ? [{ id: "admin" as ActiveTab, label: "後台", icon: ShieldCheck }] : []),
   ];

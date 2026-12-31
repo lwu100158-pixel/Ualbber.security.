@@ -4,8 +4,8 @@
     ".write": false,
     "chats": {
       "$roomId": {
-        ".read": "auth != null && auth.token.email_verified == true && ($roomId.contains(auth.uid) || $roomId.beginsWith('feedback_') || auth.token.email == 'lwu100158@gmail.com' || auth.token.email == 'yifan.liu0808@gmail.com' || auth.token.email == 'admin@happi.com' || auth.token.email == 'admin@lifeora.com')",
-        ".write": "auth != null && auth.token.email_verified == true && ($roomId.contains(auth.uid) || $roomId.beginsWith('feedback_') || auth.token.email == 'lwu100158@gmail.com' || auth.token.email == 'yifan.liu0808@gmail.com' || auth.token.email == 'admin@happi.com' || auth.token.email == 'admin@lifeora.com')",
+        ".read": "auth != null && auth.token.email_verified == true && ((!$roomId.beginsWith('feedback_') && ($roomId.beginsWith(auth.uid + '__') || $roomId.endsWith('__' + auth.uid) || $roomId.beginsWith('google_' + auth.uid + '__') || $roomId.endsWith('__google_' + auth.uid))) || $roomId.beginsWith('feedback_' + auth.uid + '__') || $roomId.beginsWith('feedback_google_' + auth.uid + '__') || auth.token.email == 'lwu100158@gmail.com' || auth.token.email == 'yifan.liu0808@gmail.com' || auth.token.email == 'admin@happi.com' || auth.token.email == 'admin@lifeora.com')",
+        ".write": "auth != null && auth.token.email_verified == true && ((!$roomId.beginsWith('feedback_') && ($roomId.beginsWith(auth.uid + '__') || $roomId.endsWith('__' + auth.uid) || $roomId.beginsWith('google_' + auth.uid + '__') || $roomId.endsWith('__google_' + auth.uid))) || $roomId.beginsWith('feedback_' + auth.uid + '__') || $roomId.beginsWith('feedback_google_' + auth.uid + '__') || auth.token.email == 'lwu100158@gmail.com' || auth.token.email == 'yifan.liu0808@gmail.com' || auth.token.email == 'admin@happi.com' || auth.token.email == 'admin@lifeora.com')",
         "messages": {
           ".indexOn": ["createdAt"]
         }

@@ -28,12 +28,20 @@ import { User, ChatMessage, ChatTheme, ChatRoomSettings, SharedPostSnippet } fro
 import { DEFAULT_THEMES } from "../lib/chatThemeTemplates";
 import { resolveFriendUsers, checkIsFriend, checkIsGuest, checkIsAdmin, isDarkBgColor, sanitizeSafeUrl } from "../utils";
 import { getThemeMode, resolveTheme, subscribeTheme } from "../lib/theme";
+import { formatUploadLimitLabel, getPlanLimits, getResolvedAvatarFrame } from "../lib/planConfig";
+import { TierBadge } from "./TierBadge";
 import { ChatSettingsModal } from "./ChatSettingsModal";
 import { ChatThemeMarketplaceModal } from "./ChatThemeMarketplaceModal";
 import { ChatCustomStyleModal } from "./ChatCustomStyleModal";
 import { ChatPushNotificationModal, PushPermissionEnableResult } from "./ChatPushNotificationModal";
 import { playNotificationSound } from "../lib/audioChime";
-import { deliverPushNotification, requestPushNotificationPermission } from "../lib/pushNotification";
+import {
+  deliverPushNotification,
+  hasNotifiedChatMessage,
+  isPushNotificationUserEnabled,
+  markChatMessageNotified,
+  requestPushNotificationPermission,
+} from "../lib/pushNotification";
 import {
   sendChatMessageRtdb,
   updateChatMessageRtdb,
@@ -437,14 +445,16 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
             msg.receiverId === currentUser.id &&
             msg.senderId !== currentUser.id &&
             msg.senderId !== "system" &&
-            !notifiedMsgIdsRef.current.has(msg.id)
+            !notifiedMsgIdsRef.current.has(msg.id) &&
+            !hasNotifiedChatMessage(msg.id)
           ) {
             notifiedMsgIdsRef.current.add(msg.id);
+            markChatMessageNotified(msg.id);
             if (!isInitialSeed) {
               try {
-                playNotificationSound();
-                const isEnabled = localStorage.getItem("push_notification_enabled") === "true";
+                const isEnabled = isPushNotificationUserEnabled();
                 if (isEnabled) {
+                  playNotificationSound();
                   const sender = allUsers.find((u) => u.id === msg.senderId);
                   const senderName = sender ? sender.name : "好友";
                   const title = `來自 ${senderName} 的新訊息`;
@@ -688,11 +698,12 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
     const file = e.target.files?.[0];
     if (!file || !selectedFriend) return;
 
-    const maxMb = currentUser?.isPlus ? 26 : 1;
+    const limits = getPlanLimits(currentUser);
+    const maxMb = limits.chatUploadLimitMb;
     const maxBytes = maxMb * 1024 * 1024;
     if (file.size > maxBytes) {
       showToast(
-        `檔案大小超過 ${maxMb}MB 限制${currentUser?.isPlus ? "" : "（升級 ualbber plus 可提升至 26MB）"}，請選擇較小的檔案或圖片。`,
+        `檔案大小超過 ${formatUploadLimitLabel(maxMb)} 限制（目前為 ${limits.name}），升級方案可解鎖更大容量。`,
         "warning"
       );
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -1115,27 +1126,28 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                   >
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
                       <div className="relative shrink-0">
-                        {friend.isPlus ? (
-                          <div className="p-[2px] rounded-[18px] bg-gradient-to-tr from-emerald-300 via-teal-300 to-emerald-400">
+                        {(() => {
+                          const fFrame = getResolvedAvatarFrame(friend);
+                          const hasFrame = fFrame.id !== "default";
+                          const avatarSrc =
+                            friend.avatar ||
+                            "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80";
+                          return hasFrame ? (
+                            <div className={`p-[2px] rounded-[18px] ${fFrame.ringClass}`}>
+                              <img
+                                src={avatarSrc}
+                                alt={friend.name}
+                                className="w-12 h-12 rounded-2xl object-cover ring-2 ring-white bg-white"
+                              />
+                            </div>
+                          ) : (
                             <img
-                              src={
-                                friend.avatar ||
-                                "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
-                              }
+                              src={avatarSrc}
                               alt={friend.name}
-                              className="w-12 h-12 rounded-2xl object-cover ring-2 ring-white bg-white"
+                              className="w-12 h-12 rounded-2xl object-cover ring-2 ring-slate-100 group-hover:ring-emerald-400 transition-all"
                             />
-                          </div>
-                        ) : (
-                          <img
-                            src={
-                              friend.avatar ||
-                              "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
-                            }
-                            alt={friend.name}
-                            className="w-12 h-12 rounded-2xl object-cover ring-2 ring-slate-100 group-hover:ring-emerald-400 transition-all"
-                          />
-                        )}
+                          );
+                        })()}
                         {(() => {
                           const online = isFriendOnline(friend);
                           return (
@@ -1152,13 +1164,9 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-sm font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <h4 className="text-sm font-bold text-slate-900 truncate flex items-center gap-1.5 min-w-0">
                             <span className="truncate">{friend.name}</span>
-                            {friend.isPlus && (
-                              <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shrink-0">
-                                PLUS
-                              </span>
-                            )}
+                            <TierBadge user={friend} compact />
                           </h4>
                           {lastMsg && (
                             <span className="text-[10px] text-slate-400 shrink-0 font-medium">
@@ -1247,27 +1255,28 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                   className="flex items-center gap-2.5 cursor-pointer hover:opacity-80 transition-opacity min-w-0"
                 >
                     <div className="relative shrink-0">
-                      {selectedFriend.isPlus ? (
-                        <div className="p-[2px] rounded-[14px] bg-gradient-to-tr from-emerald-300 via-teal-300 to-emerald-400">
+                      {(() => {
+                        const sFrame = getResolvedAvatarFrame(selectedFriend);
+                        const hasFrame = sFrame.id !== "default";
+                        const avatarSrc =
+                          selectedFriend.avatar ||
+                          "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80";
+                        return hasFrame ? (
+                          <div className={`p-[2px] rounded-[14px] ${sFrame.ringClass}`}>
+                            <img
+                              src={avatarSrc}
+                              alt={selectedFriend.name}
+                              className="w-10 h-10 rounded-xl object-cover ring-1 ring-white bg-white"
+                            />
+                          </div>
+                        ) : (
                           <img
-                            src={
-                              selectedFriend.avatar ||
-                              "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
-                            }
+                            src={avatarSrc}
                             alt={selectedFriend.name}
-                            className="w-10 h-10 rounded-xl object-cover ring-1 ring-white bg-white"
+                            className="w-10 h-10 rounded-xl object-cover ring-2 ring-emerald-300"
                           />
-                        </div>
-                      ) : (
-                        <img
-                          src={
-                            selectedFriend.avatar ||
-                            "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
-                          }
-                          alt={selectedFriend.name}
-                          className="w-10 h-10 rounded-xl object-cover ring-2 ring-emerald-300"
-                        />
-                      )}
+                        );
+                      })()}
                       <span
                         className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-white dark:ring-slate-900 ${
                           isFriendOnline(selectedFriend)
@@ -1278,13 +1287,9 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                       />
                     </div>
                   <div className="min-w-0">
-                    <h3 className="text-sm font-bold truncate flex items-center gap-1.5">
+                    <h3 className="text-sm font-bold truncate flex items-center gap-1.5 min-w-0">
                       <span className="truncate">{displayFriendName}</span>
-                      {selectedFriend.isPlus && (
-                        <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full shrink-0">
-                          PLUS
-                        </span>
-                      )}
+                      <TierBadge user={selectedFriend} compact />
                       {currentRoomSettings.nickname && (
                         <span className="text-[10px] opacity-70 font-normal ml-1">
                           ({selectedFriend.name})
@@ -1411,17 +1416,124 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
 
                   const isEditing = editingMessageId === msg.id;
 
+                  const isMenuOpen = activeMessageMenuId === msg.id;
+                  const menuButton = (
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveMessageMenuId(isMenuOpen ? null : msg.id);
+                        }}
+                        aria-label="訊息選項"
+                        title="訊息選項"
+                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer border border-black/5 dark:border-white/10 shadow-2xs ${
+                          isMenuOpen
+                            ? "opacity-100 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white"
+                            : "opacity-55 sm:opacity-60 group-hover:opacity-100 focus:opacity-100 bg-white/85 dark:bg-slate-800/85 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white"
+                        }`}
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+
+                      {/* Dropdown Menu Overlay */}
+                      {isMenuOpen && (
+                        <div
+                          className={`absolute top-full mt-1.5 ${
+                            isMe ? "right-0" : "left-0"
+                          } bg-white dark:bg-[#131c26] border border-slate-200 dark:border-slate-700 rounded-2xl p-2 shadow-xl z-50 flex flex-col gap-1 min-w-[144px] text-slate-800 dark:text-slate-100`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleTogglePinMessage(msg);
+                              setActiveMessageMenuId(null);
+                            }}
+                            className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                          >
+                            <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                            <span>{msg.isPinned ? "取消釘選" : "釘選訊息"}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveMessageMenuId(null);
+                              setReplyingToMessage(msg);
+                            }}
+                            className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                          >
+                            <CornerDownRight className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                            <span>回覆訊息</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveMessageMenuId(null);
+                              setShareItemContent(msg.content);
+                              setShareItemAttachment(msg.attachment || null);
+                              setShareItemSharedPost(msg.sharedPost || null);
+                              setShareModalOpen(true);
+                            }}
+                            className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            <span>分享給好友</span>
+                          </button>
+
+                          {isMe && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveMessageMenuId(null);
+                                  setEditingMessageId(msg.id);
+                                  setEditContentInput(msg.content);
+                                }}
+                                className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                                <span>編輯訊息</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteMessage(msg.id);
+                                }}
+                                className="px-3 py-2 text-left text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 rounded-xl flex items-center gap-2 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>刪除訊息</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+
                   return (
                     <div
                       key={msg.id}
                       id={`chat-msg-${msg.id}`}
-                      className={`flex ${isMe ? "justify-end" : "justify-start"} group relative`}
+                      className={`flex items-center gap-1.5 ${
+                        isMe ? "justify-end" : "justify-start"
+                      } group relative ${isMenuOpen ? "z-40" : "z-0"}`}
                     >
+                      {isMe && menuButton}
+
                       {/* Message Bubble Container */}
                       <div
                         onContextMenu={(e) => {
                           e.preventDefault();
-                          setActiveMessageMenuId(activeMessageMenuId === msg.id ? null : msg.id);
+                          setActiveMessageMenuId(isMenuOpen ? null : msg.id);
                         }}
                         className={`max-w-[75%] px-4 py-2.5 rounded-2xl font-medium leading-relaxed break-words shadow-xs relative transition-all ${
                           /^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D]{1,4}$/u.test(
@@ -1435,94 +1547,6 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                           color: isMe ? activeTheme.senderTextColor : activeTheme.receiverTextColor,
                         }}
                       >
-                        {/* Clickable 3-dots menu icon on bubble */}
-                        <div className="absolute top-1 right-1 flex items-center">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveMessageMenuId(activeMessageMenuId === msg.id ? null : msg.id);
-                            }}
-                            className={`p-1 rounded-full text-current transition-colors cursor-pointer opacity-70 hover:opacity-100 ${
-                              isDarkBgColor(isMe ? activeTheme.senderBubbleBg : activeTheme.receiverBubbleBg)
-                                ? "bg-white/10 hover:bg-white/20"
-                                : "bg-black/10 hover:bg-black/20"
-                            }`}
-                            title="訊息選項"
-                          >
-                            <MoreVertical className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        {/* Dropdown Menu Overlay */}
-                        {activeMessageMenuId === msg.id && (
-                          <div className="absolute top-full mt-1 right-0 bg-white dark:bg-[#131c26] border border-slate-200 dark:border-slate-700 rounded-2xl p-2 shadow-xl z-30 flex flex-col gap-1 min-w-[140px] text-slate-800 dark:text-slate-100">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleTogglePinMessage(msg);
-                                setActiveMessageMenuId(null);
-                              }}
-                              className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                            >
-                              <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                              <span>{msg.isPinned ? "取消釘選" : "釘選訊息"}</span>
-                            </button>
-
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveMessageMenuId(null);
-                                setReplyingToMessage(msg);
-                              }}
-                              className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                            >
-                              <CornerDownRight className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                              <span>回覆訊息</span>
-                            </button>
-
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveMessageMenuId(null);
-                                setShareItemContent(msg.content);
-                                setShareItemAttachment(msg.attachment || null);
-                                setShareItemSharedPost(msg.sharedPost || null);
-                                setShareModalOpen(true);
-                              }}
-                              className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                            >
-                              <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                              <span>分享給好友</span>
-                            </button>
-
-                            {isMe && (
-                              <>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setActiveMessageMenuId(null);
-                                    setEditingMessageId(msg.id);
-                                    setEditContentInput(msg.content);
-                                  }}
-                                  className="px-3 py-2 text-left text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                                  <span>編輯訊息</span>
-                                </button>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteMessage(msg.id);
-                                  }}
-                                  className="px-3 py-2 text-left text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 rounded-xl flex items-center gap-2 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>刪除訊息</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
 
                         {/* Inline Editing or Content */}
                         {isEditing ? (
@@ -1566,19 +1590,40 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                             {msg.sharedPost && (
                               <div className="mb-2 rounded-2xl overflow-hidden border border-black/10 dark:border-slate-700/70 bg-white dark:bg-[#131c26] text-slate-800 dark:text-slate-100 shadow-xs text-left max-w-sm">
                                 <div className="p-2.5 bg-slate-50/90 dark:bg-[#182330] border-b border-slate-100 dark:border-slate-700/60 flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <img
-                                      src={msg.sharedPost.authorAvatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"}
-                                      alt={msg.sharedPost.authorName}
-                                      className="w-5 h-5 rounded-full object-cover shrink-0"
-                                    />
-                                    <div className="min-w-0 flex items-center gap-1">
-                                      <span className="text-xs font-bold truncate text-slate-900 dark:text-slate-100">{msg.sharedPost.authorName}</span>
-                                      {msg.sharedPost.authorHandle && (
-                                        <span className="text-[10px] text-slate-400 truncate">{msg.sharedPost.authorHandle}</span>
-                                      )}
-                                    </div>
-                                  </div>
+                                  {(() => {
+                                    const sharedUser =
+                                      msg.sharedPost?.authorId
+                                        ? allUsers.find(
+                                            (u) =>
+                                              u.id === msg.sharedPost?.authorId ||
+                                              (u.id || "").replace(/^google_/, "") ===
+                                                (msg.sharedPost?.authorId || "").replace(/^google_/, "")
+                                          )
+                                        : undefined;
+                                    const sName = sharedUser?.name || msg.sharedPost!.authorName;
+                                    const sHandle = sharedUser?.username
+                                      ? `@${sharedUser.username.replace(/^@+/, "")}`
+                                      : msg.sharedPost!.authorHandle;
+                                    const sAvatar =
+                                      sharedUser?.avatar ||
+                                      msg.sharedPost!.authorAvatar ||
+                                      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80";
+                                    return (
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <img
+                                          src={sAvatar}
+                                          alt={sName}
+                                          className="w-5 h-5 rounded-full object-cover shrink-0"
+                                        />
+                                        <div className="min-w-0 flex items-center gap-1">
+                                          <span className="text-xs font-bold truncate text-slate-900 dark:text-slate-100">{sName}</span>
+                                          {sHandle && (
+                                            <span className="text-[10px] text-slate-400 truncate">{sHandle}</span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
                                   <span className="shrink-0 text-[10px] font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-full">
                                     貼文
                                   </span>
@@ -1620,7 +1665,7 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                             )}
 
                             {msg.attachment && (
-                              <div className="mb-2 pr-6">
+                              <div className="mb-2">
                                 {msg.attachment.type.startsWith("image/") ? (
                                   <img
                                     src={sanitizeSafeUrl(msg.attachment.url)}
@@ -1646,7 +1691,7 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                               </div>
                             )}
 
-                            <div className="pr-6">{msg.content}</div>
+                            <div>{msg.content}</div>
                           </>
                         )}
 
@@ -1661,6 +1706,8 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                           </div>
                         )}
                       </div>
+
+                      {!isMe && menuButton}
                     </div>
                   );
                 })
@@ -1733,7 +1780,7 @@ export const ChatSystem: React.FC<ChatSystemProps> = ({
                         ? "text-slate-300 hover:text-emerald-400 hover:bg-white/10"
                         : "text-slate-500 hover:text-emerald-600 hover:bg-black/5"
                     }`}
-                    title={`上傳檔案或圖片 (限制 ${currentUser?.isPlus ? "26MB" : "1MB"})`}
+                    title={`上傳檔案或圖片 (限制 ${formatUploadLimitLabel(getPlanLimits(currentUser).chatUploadLimitMb)})`}
                   >
                     <Paperclip className="w-5 h-5" />
                   </button>

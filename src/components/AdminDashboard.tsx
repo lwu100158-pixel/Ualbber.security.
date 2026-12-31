@@ -45,8 +45,10 @@ import {
   PauseCircle,
   Settings,
 } from "lucide-react";
-import { User, Post, Comment, Notification, FeedbackItem, FeedbackStatus, FeedbackReplyTemplate, ChatTheme, FanPage, TermsConfig } from "../types";
+import { User, Post, Comment, Notification, FeedbackItem, FeedbackStatus, FeedbackReplyTemplate, ChatTheme, FanPage, TermsConfig, PlanApplication } from "../types";
 import { LegalFooter } from "./LegalFooter";
+import { TierBadge } from "./TierBadge";
+import { PLAN_DEFINITIONS, PlanTier, getEffectivePlanTier } from "../lib/planConfig";
 import { AdminTermsPanel } from "./AdminTermsPanel";
 import { AdminAnalyticsCard } from "./AdminAnalyticsCard";
 import { FeedbackChatModal } from "./FeedbackChatModal";
@@ -62,7 +64,7 @@ import {
   saveFeedbackReplyTemplatesToFirestore,
   subscribeFeedbackReplyTemplates,
 } from "../services/firestoreService";
-import { getFeedbackTicketNumber, checkIsGuest, checkIsAdmin } from "../utils";
+import { getFeedbackTicketNumber, checkIsGuest, checkIsAdmin, downloadImageFile } from "../utils";
 import {
   getAllChatTemplates,
   getStoredAdminTemplates,
@@ -92,6 +94,13 @@ interface AdminDashboardProps {
   onUpdateFeedback?: (updatedFeedback: FeedbackItem) => Promise<void>;
   onUpdatePage?: (page: FanPage) => Promise<void>;
   onDeletePage?: (pageId: string) => Promise<void>;
+  planApplications?: PlanApplication[];
+  onReviewPlanApplication?: (
+    app: PlanApplication,
+    status: "approved" | "rejected",
+    note?: string
+  ) => Promise<void>;
+  onSetUserTier?: (targetUser: User, tier: PlanTier) => Promise<void>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -111,6 +120,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateFeedback,
   onUpdatePage,
   onDeletePage,
+  planApplications = [],
+  onReviewPlanApplication,
+  onSetUserTier,
 }) => {
   const [activeTab, setActiveTab] = useState<"users" | "appeals" | "analytics" | "feedback" | "chatThemes" | "membership" | "terms" | "sourceExport" | "pages">("users");
   const [isTogglingMembership, setIsTogglingMembership] = useState(false);
@@ -119,7 +131,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<"all" | "pending" | "in_progress" | "completed">("all");
   const [feedbackPlusOnlyFilter, setFeedbackPlusOnlyFilter] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [zoomedImage, setZoomedImage] = useState<{ url: string; name: string } | null>(null);
+
+  const handleDownloadFeedbackImage = async (url: string, name: string) => {
+    const ok = await downloadImageFile(url, name);
+    if (!ok) {
+      showToast("無法下載此圖片，請稍後再試。", "error");
+    }
+  };
+
+  const handleDownloadAllFeedbackImages = async (images: string[], baseName: string) => {
+    for (let i = 0; i < images.length; i++) {
+      await downloadImageFile(images[i], `${baseName}-${i + 1}`);
+      if (i < images.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+    }
+    showToast(`已開始下載 ${images.length} 張圖片`, "success");
+  };
 
   const handleDownloadSourceZip = async () => {
     setIsExporting(true);
@@ -531,7 +560,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       // Mirror admin's official reply into the live feedback chat channel
       if (editingReply.trim()) {
-        await sendFeedbackChatMessageRtdb(selectedFeedback.id, {
+        await sendFeedbackChatMessageRtdb(selectedFeedback.id, selectedFeedback.userId, {
           id: `fbadmin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           senderId: currentUser.id,
           receiverId: selectedFeedback.userId,
@@ -863,19 +892,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           {/* User badge & Quick Export Button */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               onClick={handleDownloadSourceZip}
               disabled={isExporting}
-              className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-3 py-1.5 rounded-xl shadow-md text-xs transition-all cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-3 py-1.5 rounded-xl shadow-md text-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
               title="一鍵打包下載整個網站所有程式碼與設定檔 ZIP"
             >
-              <FolderDown className="w-4 h-4 text-slate-950" />
+              <FolderDown className="w-4 h-4 text-slate-950 shrink-0" />
               <span>{isExporting ? "打包中..." : "取得網站原始碼 ZIP"}</span>
             </button>
-            <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/10 text-xs text-slate-200">
-              <Shield className="w-4 h-4 text-emerald-400" />
-              <span>管理員：<strong>{currentUser.name}</strong></span>
+            <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/10 text-xs text-slate-200 max-w-full">
+              <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">管理員：<strong>{currentUser.name}</strong></span>
             </div>
           </div>
         </div>
@@ -978,7 +1007,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "membership"
                 ? "bg-emerald-600 text-white shadow-sm"
-                : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80"
+                : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700"
             }`}
           >
             <Crown className="w-4 h-4" />
@@ -986,8 +1015,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <span
               className={`text-[10px] font-black px-1.5 py-0.2 rounded-full ${
                 membershipEnabled
-                  ? "bg-emerald-100 text-emerald-700"
-                  : "bg-slate-200 text-slate-600"
+                  ? "bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300"
+                  : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
               }`}
             >
               {membershipEnabled ? "開啟" : "關閉"}
@@ -1023,22 +1052,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {activeTab === "users" && (
           <div className="space-y-4">
             {/* Search & Filter Bar */}
-            <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-2xs space-y-3">
-              <div className="flex flex-col sm:flex-row items-center gap-3">
+            <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-3">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                 {/* Search Input */}
-                <div className="relative flex-1 w-full">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                <div className="relative flex-1 min-w-0 w-full">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="搜尋名稱、Handle (@username) 或 Email..."
-                    className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-slate-50/50"
+                    className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-slate-50/50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                   />
                 </div>
 
                 {/* Quick Filters */}
-                <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
                   {(
                     [
                       { id: "all", label: "全部" },
@@ -1051,10 +1080,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <button
                       key={f.id}
                       onClick={() => setUserFilter(f.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                         userFilter === f.id
-                          ? "bg-slate-900 text-white"
-                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          ? "bg-slate-900 dark:bg-emerald-600 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                       }`}
                     >
                       {f.label}
@@ -1080,112 +1109,107 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   return (
                     <div
                       key={u.id}
-                      className={`bg-white rounded-2xl p-4 border transition-all space-y-3 relative shadow-2xs ${
+                      className={`bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border transition-all space-y-3 relative shadow-2xs overflow-hidden min-w-0 ${
                         isCardBanned
-                          ? "border-rose-300 bg-rose-50/30"
+                          ? "border-rose-300 dark:border-rose-800/80 bg-rose-50/30 dark:bg-rose-950/20"
                           : isCardMuted
-                          ? "border-amber-300 bg-amber-50/20"
-                          : "border-slate-200/90 hover:border-emerald-200"
+                          ? "border-amber-300 dark:border-amber-800/80 bg-amber-50/20 dark:bg-amber-950/20"
+                          : "border-slate-200/90 dark:border-slate-800 hover:border-emerald-200 dark:hover:border-emerald-800"
                       }`}
                     >
                       {/* Top Header */}
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3">
+                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 min-w-0">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
                           <img
                             src={u.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"}
                             alt={u.name}
-                            className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                            className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                           />
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-sm text-slate-900">{u.name}</span>
-                               {checkIsAdmin(u) && (
-                                 <span className="bg-amber-500 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-md flex items-center gap-0.5">
-                                   管理員
-                                 </span>
-                               )}
-                               {u.isPlus && (
-                                 <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
-                                   PLUS
-                                 </span>
-                               )}
-                               {isCardBanned && (
-                                 <span className="bg-rose-600 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-md">
-                                   已封鎖
-                                 </span>
-                               )}
-                               {isCardMuted && (
-                                 <span className="bg-amber-600 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-md">
-                                   已禁言
-                                 </span>
-                               )}
-                               {hasPendingAppeal && (
-                                 <span className="bg-purple-600 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-md animate-bounce">
-                                   有申訴
-                                 </span>
-                               )}
-                             </div>
-                             <p className="text-xs text-slate-400 font-mono">
-                               @{u.username || "no_handle"} • ID: {u.id.slice(0, 8)}
-                             </p>
-                           </div>
-                         </div>
+                              <span className="font-bold text-sm text-slate-900 dark:text-slate-100 break-words max-w-full">
+                                {u.name}
+                              </span>
+                              {checkIsAdmin(u) && (
+                                <span className="bg-amber-500 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md flex items-center gap-0.5 shrink-0 whitespace-nowrap leading-none">
+                                  管理員
+                                </span>
+                              )}
+                              <TierBadge user={u} compact />
+                              {isCardBanned && (
+                                <span className="bg-rose-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap leading-none">
+                                  已封鎖
+                                </span>
+                              )}
+                              {isCardMuted && (
+                                <span className="bg-amber-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap leading-none">
+                                  已禁言
+                                </span>
+                              )}
+                              {hasPendingAppeal && (
+                                <span className="bg-purple-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md animate-bounce shrink-0 whitespace-nowrap leading-none">
+                                  有申訴
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-400 font-mono truncate mt-0.5">
+                              @{u.username || "no_handle"} • ID: {u.id.slice(0, 8)}
+                            </p>
+                          </div>
+                        </div>
 
-                         {/* Admin & Plus Toggles */}
-                         <div className="flex items-center gap-1.5 shrink-0">
-                           <button
-                             onClick={async () => {
-                               const nextPlus = !u.isPlus;
-                               await onUpdateUser({
-                                 ...u,
-                                 isPlus: nextPlus,
-                                 plusPlan: nextPlus ? u.plusPlan || "monthly" : "free",
-                                 plusSubscribedAt: nextPlus
-                                   ? u.plusSubscribedAt || new Date().toISOString()
-                                   : u.plusSubscribedAt,
-                               });
-                             }}
-                             title={u.isPlus ? "取消 ualbber plus 資格" : "手動開通 ualbber plus"}
-                             className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-all cursor-pointer ${
-                               u.isPlus
-                                 ? "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
-                                 : "bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100"
-                             }`}
-                           >
-                             <span className="inline-flex items-center gap-1">
-                               {u.isPlus ? (
-                                 <>
-                                   <Check className="w-3 h-3" />
-                                   <span>Plus</span>
-                                 </>
-                               ) : (
-                                 "設為 Plus"
-                               )}
-                             </span>
-                           </button>
-                           <button
-                             onClick={() => handleToggleAdmin(u)}
-                             disabled={isCurrent}
-                             title={checkIsAdmin(u) ? "取消管理員權限" : "設為管理員"}
-                             className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-all cursor-pointer ${
-                               checkIsAdmin(u)
-                                 ? "bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100"
-                                 : "bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200"
-                             } ${isCurrent ? "opacity-50 cursor-not-allowed" : ""}`}
-                           >
-                             <span className="inline-flex items-center gap-1">
-                               {checkIsAdmin(u) ? (
-                                 <>
-                                   <Crown className="w-3 h-3 text-amber-600" />
-                                   <span>管理員</span>
-                                 </>
-                               ) : (
-                                 "設為管理員"
-                               )}
-                             </span>
-                           </button>
-                         </div>
-                       </div>
+                        {/* Admin & 4-Tier Plan Selector */}
+                        <div className="flex items-center gap-1.5 w-full sm:w-auto sm:shrink-0">
+                          <select
+                            value={getEffectivePlanTier(u)}
+                            onChange={async (e) => {
+                              const nextTier = e.target.value as PlanTier;
+                              if (onSetUserTier) {
+                                await onSetUserTier(u, nextTier);
+                              } else {
+                                const isPaid = nextTier !== "free";
+                                await onUpdateUser({
+                                  ...u,
+                                  planTier: nextTier,
+                                  isPlus: isPaid,
+                                  plusPlan: isPaid ? u.plusPlan || "monthly" : "free",
+                                  plusSubscribedAt: isPaid ? u.plusSubscribedAt || new Date().toISOString() : u.plusSubscribedAt,
+                                  isVerifiedOfficial: nextTier === "max",
+                                  verifiedAt: nextTier === "max" ? u.verifiedAt || new Date().toISOString() : u.verifiedAt,
+                                });
+                              }
+                            }}
+                            aria-label="設定會員方案等級"
+                            className="flex-1 sm:flex-none min-w-0 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-200 dark:focus:ring-emerald-800"
+                          >
+                            <option value="free">免費版</option>
+                            <option value="plus">plus</option>
+                            <option value="pro">pro</option>
+                            <option value="max">max 官方</option>
+                          </select>
+                          <button
+                            onClick={() => handleToggleAdmin(u)}
+                            disabled={isCurrent}
+                            title={checkIsAdmin(u) ? "取消管理員權限" : "設為管理員"}
+                            className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                              checkIsAdmin(u)
+                                ? "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                                : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700"
+                            } ${isCurrent ? "opacity-50 cursor-not-allowed" : ""}`}
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              {checkIsAdmin(u) ? (
+                                <>
+                                  <Crown className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                  <span>管理員</span>
+                                </>
+                              ) : (
+                                "設為管理員"
+                              )}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
 
                       {/* Reasons Sub-banner */}
                       {isCardBanned && (
@@ -1244,16 +1268,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       )}
 
                       {/* Control Actions Row */}
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-100 gap-2">
+                      <div className="grid grid-cols-2 pt-2 border-t border-slate-100 dark:border-slate-800 gap-2">
                         {/* Ban / Unban Button */}
                         {isCardBanned ? (
                           <button
                             onClick={() => handleUnban(u)}
                             disabled={isProcessing || isCurrent}
-                            className="flex-1 py-1.5 px-3 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                            className="py-1.5 px-2.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
                           >
-                            <Unlock className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>解除停權 (Unban)</span>
+                            <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span>解除停權</span>
                           </button>
                         ) : (
                           <button
@@ -1263,10 +1287,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               setActionReason("");
                             }}
                             disabled={isCurrent}
-                            className="flex-1 py-1.5 px-3 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="py-1.5 px-2.5 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
                           >
-                            <Lock className="w-3.5 h-3.5 text-rose-600" />
-                            <span>執行停權 (Suspend)</span>
+                            <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                            <span>執行停權</span>
                           </button>
                         )}
 
@@ -1275,10 +1299,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <button
                             onClick={() => handleUnmute(u)}
                             disabled={isProcessing || isCurrent}
-                            className="flex-1 py-1.5 px-3 bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                            className="py-1.5 px-2.5 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
                           >
-                            <Volume2 className="w-3.5 h-3.5 text-amber-600" />
-                            <span>解除禁言 (Unmute)</span>
+                            <Volume2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>解除禁言</span>
                           </button>
                         ) : (
                           <button
@@ -1288,10 +1312,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               setActionReason("");
                             }}
                             disabled={isCurrent}
-                            className="flex-1 py-1.5 px-3 bg-amber-50/60 text-amber-800 hover:bg-amber-100 border border-amber-200/80 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="py-1.5 px-2.5 bg-amber-50/60 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200/80 dark:border-amber-800 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
                           >
-                            <VolumeX className="w-3.5 h-3.5 text-amber-600" />
-                            <span>執行禁言 (Mute)</span>
+                            <VolumeX className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>執行禁言</span>
                           </button>
                         )}
                       </div>
@@ -1399,8 +1423,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-xs text-slate-700">
-                          作者: {post.authorName} ({post.authorHandle})
+                        <span className="font-bold text-xs text-slate-700 dark:text-slate-200">
+                          {(() => {
+                            const liveUser = !post.isPagePost
+                              ? allUsers.find(
+                                  (u) =>
+                                    u.id === post.authorId ||
+                                    (u.id || "").replace(/^google_/, "") ===
+                                      (post.authorId || "").replace(/^google_/, "")
+                                )
+                              : undefined;
+                            const aName = liveUser?.name || post.authorName;
+                            const aHandle = liveUser?.username
+                              ? `@${liveUser.username.replace(/^@+/, "")}`
+                              : post.authorHandle;
+                            return `作者: ${aName} (${aHandle})`;
+                          })()}
                         </span>
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded-md font-extrabold">
                           狀態: {post.moderation.status}
@@ -1761,19 +1799,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </p>
 
                     {/* Image Previews if any */}
-                    {fb.images && fb.images.length > 0 && (
-                      <div className="flex items-center gap-2 pt-1 overflow-x-auto">
-                        {fb.images.map((img, idx) => (
-                          <img
-                            key={idx}
-                            src={img}
-                            alt="用戶附圖"
-                            className="w-16 h-16 object-cover rounded-xl border border-slate-200 cursor-pointer hover:opacity-90 transition-opacity"
-                            onClick={() => setZoomedImageUrl(img)}
-                          />
-                        ))}
-                      </div>
-                    )}
+                    {fb.images && fb.images.length > 0 && (() => {
+                      const imgBaseName = ticketNum ? `feedback-${ticketNum.replace(/^#/, "")}` : `feedback-${fb.id.slice(-6)}`;
+                      return (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-slate-500">
+                              附圖（{fb.images.length} 張）
+                            </span>
+                            {fb.images.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadAllFeedbackImages(fb.images!, imgBaseName)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-200 text-[11px] font-bold transition-colors cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                下載全部圖片
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                            {fb.images.map((img, idx) => {
+                              const fileName = `${imgBaseName}-${idx + 1}`;
+                              return (
+                                <div key={idx} className="relative group shrink-0">
+                                  <img
+                                    src={img}
+                                    alt={`用戶附圖 ${idx + 1}`}
+                                    className="w-20 h-20 object-cover rounded-xl border border-slate-200 cursor-pointer hover:opacity-90 transition-opacity"
+                                    onClick={() => setZoomedImage({ url: img, name: fileName })}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDownloadFeedbackImage(img, fileName);
+                                    }}
+                                    className="absolute bottom-1 right-1 w-7 h-7 rounded-lg bg-slate-900/75 hover:bg-emerald-600 text-white flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+                                    title={`下載圖片 ${idx + 1}`}
+                                    aria-label={`下載圖片 ${idx + 1}`}
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Existing Reply */}
                     {fb.adminReply && (
@@ -2513,18 +2587,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* TAB: MEMBERSHIP MANAGEMENT (管理會員制度) */}
         {activeTab === "membership" && (
           <div className="space-y-4">
-            <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-2xs space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
                 <div className="flex items-start gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-100 to-teal-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-100 to-teal-100 dark:from-emerald-950/70 dark:to-teal-950/70 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                     <Crown className="w-6 h-6" />
                   </div>
                   <div>
-                    <h3 className="font-black text-slate-900 text-base">
-                      管理會員制度（ualbber plus）
+                    <h3 className="font-black text-slate-900 dark:text-white text-base">
+                      管理會員制度（四階方案）
                     </h3>
-                    <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                      開啟此開關後，前台才會顯示 <strong className="text-slate-700">ualbber plan</strong> 訂閱頁面與動態牆會員廣告貼文。
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      開啟此開關後，前台才會顯示 <strong className="text-slate-700 dark:text-slate-200">ualbber plan</strong> 訂閱頁面與動態牆會員廣告貼文。
                     </p>
                   </div>
                 </div>
@@ -2533,7 +2607,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="flex items-center gap-3 shrink-0">
                   <span
                     className={`text-xs font-extrabold ${
-                      membershipEnabled ? "text-emerald-600" : "text-slate-400"
+                      membershipEnabled
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-slate-400 dark:text-slate-500"
                     }`}
                   >
                     {membershipEnabled ? "已開啟顯示" : "目前關閉中"}
@@ -2551,7 +2627,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       }
                     }}
                     className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
-                      membershipEnabled ? "bg-emerald-500" : "bg-slate-300"
+                      membershipEnabled ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-700"
                     }`}
                     aria-label="切換會員制度顯示狀態"
                   >
@@ -2565,89 +2641,162 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Membership Summary Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                  <span className="text-[11px] font-bold text-slate-400">訂閱頁面與廣告狀態</span>
-                  <p className="text-sm font-black text-slate-800 flex items-center gap-1.5">
-                    {membershipEnabled ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                        <span>前台顯示中</span>
-                      </>
-                    ) : (
-                      <>
-                        <PauseCircle className="w-4 h-4 text-slate-400" />
-                        <span>已隱藏</span>
-                      </>
-                    )}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/70 dark:border-emerald-800/50 space-y-1">
+                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">plus 會員</span>
+                  <p className="text-xl font-black text-emerald-800 dark:text-emerald-200 tabular-nums">
+                    {allUsers.filter((u) => !checkIsGuest(u) && getEffectivePlanTier(u) === "plus").length} 人
                   </p>
                 </div>
-                <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/70 space-y-1">
-                  <span className="text-[11px] font-bold text-emerald-700">目前 ualbber plus 會員數</span>
-                  <p className="text-xl font-black text-emerald-800">
-                    {allUsers.filter((u) => u.isPlus && !checkIsGuest(u)).length} 人
+                <div className="p-4 rounded-2xl bg-violet-50/70 dark:bg-violet-950/35 border border-violet-200/70 dark:border-violet-800/50 space-y-1">
+                  <span className="text-[11px] font-bold text-violet-700 dark:text-violet-300">pro 創作者</span>
+                  <p className="text-xl font-black text-violet-800 dark:text-violet-200 tabular-nums">
+                    {allUsers.filter((u) => !checkIsGuest(u) && getEffectivePlanTier(u) === "pro").length} 人
                   </p>
                 </div>
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                  <span className="text-[11px] font-bold text-slate-400">方案定價設定</span>
-                  <p className="text-sm font-black text-slate-800">月制 NT$30 • 年制 NT$300</p>
+                <div className="p-4 rounded-2xl bg-sky-50/70 dark:bg-sky-950/35 border border-sky-200/70 dark:border-sky-800/50 space-y-1">
+                  <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300">max 官方認證</span>
+                  <p className="text-xl font-black text-sky-800 dark:text-sky-200 tabular-nums">
+                    {allUsers.filter((u) => !checkIsGuest(u) && getEffectivePlanTier(u) === "max").length} 人
+                  </p>
+                </div>
+                <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/50 space-y-1">
+                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">待審核申請</span>
+                  <p className="text-xl font-black text-amber-800 dark:text-amber-200 tabular-nums">
+                    {planApplications.filter((a) => a.status === "pending").length} 件
+                  </p>
                 </div>
               </div>
 
-              {/* Current Plus Subscribers Quick List */}
-              <div className="space-y-2.5 pt-2">
-                <h4 className="text-xs font-extrabold text-slate-700">
-                  已訂閱 ualbber plus 使用者清單
+              {/* Pending Applications Queue */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                  方案升級與官方認證審核佇列（防冒用優先排在最上方）
                 </h4>
-                {allUsers.filter((u) => u.isPlus && !checkIsGuest(u)).length === 0 ? (
-                  <div className="p-6 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-400">
-                    目前尚無已訂閱的 ualbber plus 使用者（您可在「使用者與處罰管理」分頁手動測試開通或由前台立即訂閱）。
+                {planApplications.filter((a) => a.status === "pending").length === 0 ? (
+                  <div className="p-5 text-center rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-400 dark:text-slate-400">
+                    目前沒有待審核的方案或官方認證申請。
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {planApplications
+                      .filter((a) => a.status === "pending")
+                      .map((app) => (
+                        <div
+                          key={app.id}
+                          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            app.antiImpersonationPriority
+                              ? "border-rose-300 dark:border-rose-800/70 bg-rose-50/50 dark:bg-rose-950/30"
+                              : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60"
+                          }`}
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-black text-slate-900 dark:text-white">
+                                {app.userName}
+                              </span>
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-900 dark:bg-slate-700 text-white">
+                                申請 {PLAN_DEFINITIONS[app.requestedTier]?.name || app.requestedTier}（{app.billingCycle === "yearly" ? "年制" : "月制"}）
+                              </span>
+                              {app.antiImpersonationPriority && (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                                  防冒用優先
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                              {app.orgName ? `名稱：${app.orgName} · ` : ""}
+                              聯絡：{app.contactInfo || "未填寫"}
+                              {app.officialSite ? ` · 網站：${app.officialSite}` : ""}
+                            </p>
+                            {app.verificationNote && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/70 rounded-xl px-3 py-1.5">
+                                {app.verificationNote}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onReviewPlanApplication?.(app, "rejected", "資料尚不完整，請補充後重新申請");
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold cursor-pointer"
+                            >
+                              退回
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onReviewPlanApplication?.(app, "approved", "已通過審核並開通方案權益");
+                              }}
+                              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                            >
+                              核准開通
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Current Paid Subscribers Quick List */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <h4 className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                  目前付費與官方認證會員清單
+                </h4>
+                {allUsers.filter((u) => !checkIsGuest(u) && getEffectivePlanTier(u) !== "free").length === 0 ? (
+                  <div className="p-6 text-center rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-400 dark:text-slate-400">
+                    目前尚無付費會員，您可在「使用者與處罰管理」分頁直接指派等級測試。
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {allUsers
-                      .filter((u) => u.isPlus && !checkIsGuest(u))
-                      .map((plusUser) => (
+                      .filter((u) => !checkIsGuest(u) && getEffectivePlanTier(u) !== "free")
+                      .map((paidUser) => {
+                        const t = getEffectivePlanTier(paidUser);
+                        return (
                         <div
-                          key={plusUser.id}
-                          className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/30 flex items-center justify-between gap-2"
+                          key={paidUser.id}
+                          className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/60 flex items-center justify-between gap-2"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="p-[2px] rounded-full bg-gradient-to-tr from-emerald-300 via-teal-300 to-emerald-400 shrink-0">
-                              <img
-                                src={plusUser.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"}
-                                alt={plusUser.name}
-                                className="w-8 h-8 rounded-full object-cover ring-1 ring-white bg-white"
-                              />
-                            </div>
+                            <img
+                              src={paidUser.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"}
+                              alt={paidUser.name}
+                              className="w-8 h-8 rounded-full object-cover ring-2 ring-white dark:ring-slate-700 bg-white dark:bg-slate-800 shrink-0"
+                            />
                             <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1">
-                                <span className="truncate">{plusUser.name}</span>
-                                <span className="bg-gradient-to-r from-emerald-400 to-teal-400 text-white text-[9px] font-black px-1.5 py-0.2 rounded-full">
-                                  PLUS
-                                </span>
+                              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1 flex-wrap">
+                                <span className="truncate">{paidUser.name}</span>
+                                <TierBadge user={paidUser} compact />
                               </div>
-                              <p className="text-[10px] text-slate-500">
-                                @{plusUser.username} •{" "}
-                                {plusUser.plusPlan === "yearly" ? "年制 NT$300" : "月制 NT$30"}
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                @{paidUser.username} · {PLAN_DEFINITIONS[t].name}
                               </p>
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={() =>
-                              onUpdateUser({
-                                ...plusUser,
-                                isPlus: false,
-                                plusPlan: "free",
-                              })
+                              onSetUserTier
+                                ? onSetUserTier(paidUser, "free")
+                                : onUpdateUser({
+                                    ...paidUser,
+                                    planTier: "free",
+                                    isPlus: false,
+                                    plusPlan: "free",
+                                    isVerifiedOfficial: false,
+                                  })
                             }
-                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[10px] font-bold cursor-pointer shrink-0"
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/70 text-[10px] font-bold cursor-pointer shrink-0"
                           >
-                            取消 Plus
+                            退回免費
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                   </div>
                 )}
               </div>
@@ -2919,21 +3068,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       {/* Image Zoom Lightbox Modal */}
-      {zoomedImageUrl && (
+      {zoomedImage && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn"
-          onClick={() => setZoomedImageUrl(null)}
+          onClick={() => setZoomedImage(null)}
         >
-          <button
-            type="button"
-            onClick={() => setZoomedImageUrl(null)}
-            className="absolute top-4 right-4 text-white/85 hover:text-white bg-slate-800/70 p-2.5 rounded-full backdrop-blur-xs transition-colors cursor-pointer"
-            title="關閉"
+          <div
+            className="absolute top-4 right-4 flex items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
           >
-            <X className="w-6 h-6" />
-          </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadFeedbackImage(zoomedImage.url, zoomedImage.name)}
+              className="inline-flex items-center gap-1.5 text-white bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2.5 rounded-full text-xs font-bold shadow-lg transition-colors cursor-pointer"
+              title="下載圖片"
+            >
+              <Download className="w-4 h-4" />
+              <span>下載圖片</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomedImage(null)}
+              className="text-white/85 hover:text-white bg-slate-800/70 p-2.5 rounded-full backdrop-blur-xs transition-colors cursor-pointer"
+              title="關閉"
+              aria-label="關閉"
+            >
+              <X className="w-6 h-6" />
+            </button>
+          </div>
           <img
-            src={zoomedImageUrl}
+            src={zoomedImage.url}
             alt="放大檢視"
             className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}

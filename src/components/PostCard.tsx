@@ -46,6 +46,13 @@ import { MutedUserModal } from "./MutedUserModal";
 import { FloatingHeartBurst, FloatingHeartItem } from "./FloatingHeartBurst";
 import { ReactionIcon, REACTION_META, REACTION_ORDER } from "./ReactionIcon";
 import { CommentsFullScreenModal } from "./CommentsFullScreenModal";
+import { TierBadge } from "./TierBadge";
+import { hasPlanTier } from "../lib/planConfig";
+import { getAuthHeaders } from "../lib/apiAuth";
+import { incrementPostViewInFirestore } from "../services/firestoreService";
+import { Pin } from "lucide-react";
+
+const viewedPostIdsThisSession = new Set<string>();
 
 interface PostCardProps {
   post: Post;
@@ -82,6 +89,9 @@ interface PostCardProps {
   onPostDwell?: (post: Post, dwellMs: number) => void;
   autoOpenComments?: boolean;
   onAutoOpenCommentsHandled?: () => void;
+  isPinned?: boolean;
+  onTogglePinPost?: (postId: string) => void;
+  trafficSource?: "feed" | "search" | "profile" | "share";
 }
 
 export const PostCard: React.FC<PostCardProps> = ({
@@ -114,6 +124,9 @@ export const PostCard: React.FC<PostCardProps> = ({
   onPostDwell,
   autoOpenComments = false,
   onAutoOpenCommentsHandled,
+  isPinned = false,
+  onTogglePinPost,
+  trafficSource = "feed",
 }) => {
   const [showComments, setShowComments] = useState(false);
   const onAutoOpenCommentsHandledRef = useRef(onAutoOpenCommentsHandled);
@@ -151,6 +164,19 @@ export const PostCard: React.FC<PostCardProps> = ({
   const articleRef = useRef<HTMLElement | null>(null);
   const onPostDwellRef = useRef(onPostDwell);
   onPostDwellRef.current = onPostDwell;
+  const [aiInsightResult, setAiInsightResult] = useState<{ label: string; text: string } | null>(null);
+  const [isAiInsightLoading, setIsAiInsightLoading] = useState(false);
+
+  // Record 1 real impression per post per session when card is viewed
+  useEffect(() => {
+    if (!post?.id || viewedPostIdsThisSession.has(post.id)) return;
+    if (!currentUserId || currentUserId.startsWith("guest")) return;
+    viewedPostIdsThisSession.add(post.id);
+    incrementPostViewInFirestore(
+      post.id,
+      trafficSource as "feed" | "search" | "profile" | "share"
+    );
+  }, [post?.id, currentUserId, trafficSource]);
 
   useEffect(() => {
     if (!personalizationEnabled || !onPostDwellRef.current || isNotInterested) return;
@@ -481,17 +507,37 @@ export const PostCard: React.FC<PostCardProps> = ({
     setFloatingHearts((prev) => prev.filter((h) => h.id !== id));
   };
 
-  // Find author user in allUsers if available for complete profile information
-  const authorUser = allUsers?.find(
-    (u) =>
-      (u.id && u.id === post.authorId) ||
-      (u.email && u.email.toLowerCase() === post.authorId?.toLowerCase()) ||
-      (u.username && post.authorHandle && u.username.replace(/^@+/, "").toLowerCase() === post.authorHandle.replace(/^@+/, "").toLowerCase()) ||
-      (u.name && post.authorName && u.name === post.authorName)
-  );
+  const normalizeAuthId = (id?: string) => (id || "").replace(/^google_/, "").trim();
+  const isPostPage = Boolean(post.isPagePost || post.pageId);
+  // Find author user in allUsers if available for complete live profile information
+  const liveAuthorById = !isPostPage
+    ? allUsers?.find(
+        (u) =>
+          u.id &&
+          post.authorId &&
+          (u.id === post.authorId ||
+            normalizeAuthId(u.id) === normalizeAuthId(post.authorId) ||
+            (u.email && u.email.toLowerCase() === post.authorId.toLowerCase()))
+      )
+    : undefined;
+  const authorUser =
+    liveAuthorById ||
+    (!isPostPage
+      ? allUsers?.find(
+          (u) =>
+            (u.username && post.authorHandle && u.username.replace(/^@+/, "").toLowerCase() === post.authorHandle.replace(/^@+/, "").toLowerCase()) ||
+            (u.name && post.authorName && u.name === post.authorName)
+        )
+      : undefined);
+  const displayAuthorName = !isPostPage && liveAuthorById?.name ? liveAuthorById.name : post.authorName;
+  const displayAuthorHandle =
+    !isPostPage && liveAuthorById?.username
+      ? `@${liveAuthorById.username.replace(/^@+/, "")}`
+      : post.authorHandle;
+  const displayAuthorAvatar = !isPostPage && liveAuthorById?.avatar ? liveAuthorById.avatar : post.authorAvatar;
   const isAuthorAdmin =
     checkIsAdmin(authorUser) ||
-    checkIsAdmin({ id: post.authorId, name: post.authorName, username: post.authorHandle });
+    checkIsAdmin({ id: post.authorId, name: displayAuthorName, username: displayAuthorHandle });
 
   const isDarkCard = post.cardStyle ? isDarkBgColor(post.cardStyle.bg) : false;
 
@@ -689,11 +735,11 @@ export const PostCard: React.FC<PostCardProps> = ({
   const isPostProtectedFromReport = isReportProtectedTarget(
     {
       id: post.authorId,
-      name: post.authorName,
-      handle: post.authorHandle,
-      email: allUsers.find((u) => u.id === post.authorId)?.email,
+      name: displayAuthorName,
+      handle: displayAuthorHandle,
+      email: authorUser?.email,
       isAdmin: isAuthorAdmin,
-      isPage: Boolean(post.isPagePost || post.pageId),
+      isPage: isPostPage,
     },
     post
   );
@@ -707,9 +753,9 @@ export const PostCard: React.FC<PostCardProps> = ({
     onOpenReport(
       {
         id: post.authorId,
-        name: post.authorName,
-        avatar: post.authorAvatar,
-        handle: post.authorHandle,
+        name: displayAuthorName,
+        avatar: displayAuthorAvatar,
+        handle: displayAuthorHandle,
       },
       post
     );
@@ -850,7 +896,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   if (isBlockedAuthor) {
     return (
       <article className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 text-xs text-slate-500 flex items-center justify-between">
-        <span>已隱藏來自經您封鎖的使用者的貼文 ({post.authorName})</span>
+        <span>已隱藏來自經您封鎖的使用者的貼文 ({displayAuthorName})</span>
         <button
           onClick={() => onToggleBlock(post.authorId)}
           className="text-emerald-600 font-bold hover:underline cursor-pointer"
@@ -909,23 +955,34 @@ export const PostCard: React.FC<PostCardProps> = ({
       )}
 
       {/* Post Header */}
-      <div className="p-4 flex items-center justify-between border-b border-slate-50">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="p-4 flex items-center justify-between gap-2 border-b border-slate-50">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          {(() => {
+            const authorRecord =
+              liveAuthorById ||
+              allUsers.find((u) => u.id === post.authorId) ||
+              (post.authorId === currentUserId ? currentUserObj : undefined);
+            return (
+          <>
           <UserAvatarMenu
             user={{
               id: post.authorId,
-              name: post.authorName,
-              avatar: post.authorAvatar,
-              handle: post.authorHandle,
-              isPage: !!post.isPagePost || !!post.pageId,
+              name: displayAuthorName,
+              avatar: displayAuthorAvatar,
+              handle: displayAuthorHandle,
+              isPage: isPostPage,
+              planTier: authorRecord?.planTier,
+              isPlus: authorRecord?.isPlus,
+              plusExpiresAt: authorRecord?.plusExpiresAt,
+              isVerifiedOfficial: authorRecord?.isVerifiedOfficial,
+              verifiedAt: authorRecord?.verifiedAt,
+              avatarFrame: authorRecord?.avatarFrame,
+              creatorTag: authorRecord?.creatorTag,
             }}
-            isPage={!!post.isPagePost || !!post.pageId}
+            isPage={isPostPage}
             isProtected={isPostProtectedFromReport}
             isPlus={Boolean(
-              !post.isPagePost &&
-                !post.pageId &&
-                (allUsers.find((u) => u.id === post.authorId)?.isPlus ||
-                  (post.authorId === currentUserId && currentUserObj?.isPlus))
+              !isPostPage && authorRecord?.isPlus
             )}
             currentUserId={currentUserId}
             isBlocked={blockedUserIds.includes(post.authorId)}
@@ -934,22 +991,24 @@ export const PostCard: React.FC<PostCardProps> = ({
             onOpenReport={(u) => onOpenReport(u, post)}
           />
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-bold text-slate-800 text-sm truncate flex items-center gap-1">
-                {post.authorName}
-                {isAuthorAdmin && (
-                  <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方認證" />
-                )}
-                {post.isPagePost && (
-                  <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-1.5 py-0.2 rounded-md flex items-center gap-0.5 border border-emerald-300 shrink-0">
-                    <Flag className="w-2.5 h-2.5 text-emerald-600" />
-                    官方粉專
-                  </span>
-                )}
+            <div className="flex items-center gap-x-1.5 gap-y-1 flex-wrap min-w-0">
+              <span className="font-bold text-slate-800 text-sm truncate min-w-0 max-w-full">
+                {displayAuthorName}
               </span>
-              {isAuthorAdmin && !post.isPagePost && (
-                <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-1.5 py-0.2 rounded-full flex items-center gap-0.5 border border-amber-200 shrink-0">
-                  官方帳號
+              {!post.isPagePost && <TierBadge user={authorRecord} showCreatorTag compact />}
+              {isAuthorAdmin && (
+                <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方管理員" />
+              )}
+              {post.isPagePost && (
+                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-1.5 py-0.5 rounded-md inline-flex items-center gap-0.5 border border-emerald-300 shrink-0 whitespace-nowrap leading-none">
+                  <Flag className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                  官方粉專
+                </span>
+              )}
+              {isPinned && (
+                <span className="bg-slate-900 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 shrink-0 whitespace-nowrap leading-none">
+                  <Pin className="w-2.5 h-2.5" />
+                  置頂
                 </span>
               )}
               {post.fanClubOnly && (
@@ -987,7 +1046,7 @@ export const PostCard: React.FC<PostCardProps> = ({
             </div>
             <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5 flex-wrap">
               <span>
-                {formatHandle(post.authorHandle)}
+                {formatHandle(displayAuthorHandle)}
               </span>
               <span>•</span>
               <span>
@@ -1045,6 +1104,9 @@ export const PostCard: React.FC<PostCardProps> = ({
               )}
             </div>
           </div>
+          </>
+            );
+          })()}
         </div>
 
         {/* Top Right Action Area */}
@@ -1094,7 +1156,21 @@ export const PostCard: React.FC<PostCardProps> = ({
                   </button>
                 )}
 
-                {/* 4. 修改這個貼文（發佈者或粉專管理團隊） */}
+                {/* 4. 置頂／取消置頂貼文（發佈者） */}
+                {isAuthor && onTogglePinPost && !post.isPagePost && (
+                  <button
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onTogglePinPost(post.id);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-emerald-50 text-emerald-700 transition-colors text-left cursor-pointer border-t border-slate-100/80"
+                  >
+                    <Pin className="w-4 h-4 text-emerald-600" />
+                    <span>{isPinned ? "取消置頂" : "置頂於個人主頁"}</span>
+                  </button>
+                )}
+
+                {/* 4b. 修改這個貼文（發佈者或粉專管理團隊） */}
                 {isAuthor && (
                   <button
                     onClick={handleOpenEditModal}
@@ -1127,6 +1203,80 @@ export const PostCard: React.FC<PostCardProps> = ({
                   <MessageCircle className="w-4 h-4 text-emerald-600" />
                   <span>討論區 ({commentsCount})</span>
                 </button>
+
+                {/* 7. 智慧重點摘要 (PRO+) */}
+                {hasPlanTier(currentUserObj, "pro") && (post.content?.length || 0) > 40 && (
+                  <button
+                    onClick={async () => {
+                      setIsMenuOpen(false);
+                      setIsAiInsightLoading(true);
+                      setAiInsightResult({ label: "重點摘要", text: "正在整理重點..." });
+                      try {
+                        const headers = await getAuthHeaders(true);
+                        const resp = await fetch("/api/ai/studio-assist", {
+                          method: "POST",
+                          headers,
+                          body: JSON.stringify({
+                            mode: "summarize_thread",
+                            content: post.content,
+                            comments: comments.slice(0, 20).map((c) => `${c.authorName}：${c.content}`),
+                          }),
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok || !data?.result) {
+                          setAiInsightResult({ label: "重點摘要", text: data?.error || "目前無法產生摘要，請稍後再試。" });
+                        } else {
+                          setAiInsightResult({ label: "重點摘要", text: String(data.result) });
+                        }
+                      } catch {
+                        setAiInsightResult({ label: "重點摘要", text: "連線失敗，請稍後再試。" });
+                      } finally {
+                        setIsAiInsightLoading(false);
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-violet-50 text-violet-700 transition-colors text-left cursor-pointer border-t border-slate-100/80"
+                  >
+                    <Sparkles className="w-4 h-4 text-violet-500" />
+                    <span>整理貼文與討論重點</span>
+                  </button>
+                )}
+
+                {/* 8. 留言情緒與重點 (MAX) */}
+                {hasPlanTier(currentUserObj, "max") && comments.length > 0 && (
+                  <button
+                    onClick={async () => {
+                      setIsMenuOpen(false);
+                      setIsAiInsightLoading(true);
+                      setAiInsightResult({ label: "留言情緒分析", text: "正在分析留言氛圍..." });
+                      try {
+                        const headers = await getAuthHeaders(true);
+                        const resp = await fetch("/api/ai/studio-assist", {
+                          method: "POST",
+                          headers,
+                          body: JSON.stringify({
+                            mode: "comment_sentiment",
+                            content: post.content,
+                            comments: comments.slice(0, 30).map((c) => `${c.authorName}：${c.content}`),
+                          }),
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok || !data?.result) {
+                          setAiInsightResult({ label: "留言情緒分析", text: data?.error || "目前無法分析，請稍後再試。" });
+                        } else {
+                          setAiInsightResult({ label: "留言情緒分析", text: String(data.result) });
+                        }
+                      } catch {
+                        setAiInsightResult({ label: "留言情緒分析", text: "連線失敗，請稍後再試。" });
+                      } finally {
+                        setIsAiInsightLoading(false);
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-sky-50 text-sky-700 transition-colors text-left cursor-pointer border-t border-slate-100/80"
+                  >
+                    <BarChart2 className="w-4 h-4 text-sky-500" />
+                    <span>分析留言情緒與焦點</span>
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -1290,23 +1440,43 @@ export const PostCard: React.FC<PostCardProps> = ({
                     isDarkCard ? "border-white/10 bg-white/5" : "border-slate-200/70 bg-slate-100/60"
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <img
-                      src={post.sharedPost.authorAvatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"}
-                      alt={post.sharedPost.authorName}
-                      className="w-7 h-7 rounded-full object-cover shrink-0 ring-1 ring-black/10"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold truncate">{post.sharedPost.authorName}</span>
-                        {post.sharedPost.authorHandle && (
-                          <span className={`text-[10px] truncate ${isDarkCard ? "text-white/60" : "text-slate-400"}`}>
-                            {post.sharedPost.authorHandle}
-                          </span>
-                        )}
+                  {(() => {
+                    const sharedAuthor =
+                      !post.sharedPost?.isPagePost && post.sharedPost?.authorId
+                        ? allUsers?.find(
+                            (u) =>
+                              u.id === post.sharedPost?.authorId ||
+                              normalizeAuthId(u.id) === normalizeAuthId(post.sharedPost?.authorId)
+                          )
+                        : undefined;
+                    const sName = sharedAuthor?.name || post.sharedPost!.authorName;
+                    const sHandle = sharedAuthor?.username
+                      ? `@${sharedAuthor.username.replace(/^@+/, "")}`
+                      : post.sharedPost!.authorHandle;
+                    const sAvatar =
+                      sharedAuthor?.avatar ||
+                      post.sharedPost!.authorAvatar ||
+                      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80";
+                    return (
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={sAvatar}
+                          alt={sName}
+                          className="w-7 h-7 rounded-full object-cover shrink-0 ring-1 ring-black/10"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold truncate">{sName}</span>
+                            {sHandle && (
+                              <span className={`text-[10px] truncate ${isDarkCard ? "text-white/60" : "text-slate-400"}`}>
+                                {sHandle}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                   <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 flex items-center gap-1 bg-violet-100 text-violet-700">
                     <Share2 className="w-3 h-3" />
                     引用貼文
@@ -1663,6 +1833,30 @@ export const PostCard: React.FC<PostCardProps> = ({
               );
             })()}
         </div>
+
+      {/* Inline AI Summary / Comment Sentiment Result Card */}
+      {aiInsightResult && (
+        <div className="mx-4 mb-3 p-3.5 rounded-2xl bg-gradient-to-br from-violet-50 via-white to-sky-50 border border-violet-200/80 text-xs space-y-1.5 animate-fadeIn">
+          <div className="flex items-center justify-between">
+            <span className="font-black text-violet-800 flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5 text-violet-500" />
+              <span>{aiInsightResult.label}</span>
+            </span>
+            {!isAiInsightLoading && (
+              <button
+                type="button"
+                onClick={() => setAiInsightResult(null)}
+                className="p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">
+            {aiInsightResult.text}
+          </p>
+        </div>
+      )}
 
       {/* Action Footer: Like, Comment, Save, Share */}
       <div className="px-4 py-3 border-t border-slate-50 flex items-center justify-between gap-2 text-xs font-semibold text-slate-500">

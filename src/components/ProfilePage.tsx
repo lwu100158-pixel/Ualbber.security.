@@ -36,6 +36,13 @@ import {
 } from "./SavedFoldersPanel";
 import { LegalFooter } from "./LegalFooter";
 import { TermTab } from "./TermsModal";
+import { TierBadge } from "./TierBadge";
+import {
+  getResolvedAvatarFrame,
+  getResolvedProfileTheme,
+  hasPlanTier,
+  normalizeSafeOfficialHref,
+} from "../lib/planConfig";
 
 interface ProfilePageProps {
   user: User;
@@ -56,7 +63,7 @@ interface ProfilePageProps {
   onHashtagClick: (hashtag: string) => void;
   onOpenAppeal: (post: Post) => void;
   onUpdateBio: (newBio: string) => void;
-  onUpdateProfile?: (updated: { name: string; username: string; avatar: string; bio: string }) => void;
+  onUpdateProfile?: (updated: { name: string; username: string; avatar: string; bio: string; banner?: string }) => void;
   onLogout: () => void;
   onDeleteAccount?: () => void;
   onUpdateTimeLimit?: (newConfig: TimeLimitConfig) => void;
@@ -80,6 +87,8 @@ interface ProfilePageProps {
   onRevokeOtherSessions?: () => void;
   onUpdateUserSecurity?: (patch: Partial<User>) => Promise<void> | void;
   onOpenPlanPage?: () => void;
+  onOpenStudio?: (tab?: "appearance" | "analytics" | "drafts" | "autoreply" | "brand" | "team") => void;
+  onTogglePinPost?: (postId: string) => void;
   onOpenHelp?: () => void;
   savedFolders?: SavedFolder[];
   onCreateSavedFolder?: (name: string) => void;
@@ -129,6 +138,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onRevokeOtherSessions,
   onUpdateUserSecurity,
   onOpenPlanPage,
+  onOpenStudio,
+  onTogglePinPost,
   onOpenHelp,
   savedFolders = [],
   onCreateSavedFolder,
@@ -157,15 +168,25 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [editUsername, setEditUsername] = useState(user?.username || "");
   const [editAvatar, setEditAvatar] = useState(user?.avatar || "");
   const [editBio, setEditBio] = useState(user?.bio || "");
+  const [editBanner, setEditBanner] = useState(user?.banner || "");
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [isUploadingBanner, setIsUploadingBanner] = useState(false);
 
   const isAdmin = checkIsAdmin(user);
+  const canEditBanner = hasPlanTier(user, "pro");
+  const safeUserBanner =
+    canEditBanner &&
+    user?.banner &&
+    (user.banner.startsWith("https://") || user.banner.startsWith("http://") || user.banner.startsWith("data:image/"))
+      ? user.banner
+      : "";
 
   const handleOpenEditProfile = () => {
     setEditName(user?.name || "");
     setEditUsername(user?.username || "");
     setEditAvatar(user?.avatar || "");
     setEditBio(user?.bio || "");
+    setEditBanner(user?.banner || "");
     setIsEditProfileModalOpen(true);
   };
 
@@ -181,6 +202,55 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       showToast("圖片讀取失敗，請重新選擇", "error");
     } finally {
       setIsUploadingAvatar(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleBannerFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    saveImmediately = false
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!canEditBanner) {
+      showToast("升級至 pro 或 max 方案即可自訂帳戶橫幅", "info");
+      e.target.value = "";
+      return;
+    }
+    try {
+      setIsUploadingBanner(true);
+      const compressed = await compressImage(file, 1000, 380, 0.78);
+      if (compressed.length > 260000) {
+        const smaller = await compressImage(file, 800, 300, 0.65);
+        setEditBanner(smaller);
+        if (saveImmediately && onUpdateProfile) {
+          onUpdateProfile({
+            name: user?.name || "",
+            username: user?.username || "",
+            avatar: user?.avatar || "",
+            bio: user?.bio || "",
+            banner: smaller,
+          });
+          showToast("帳戶橫幅已更新", "success");
+        }
+      } else {
+        setEditBanner(compressed);
+        if (saveImmediately && onUpdateProfile) {
+          onUpdateProfile({
+            name: user?.name || "",
+            username: user?.username || "",
+            avatar: user?.avatar || "",
+            bio: user?.bio || "",
+            banner: compressed,
+          });
+          showToast("帳戶橫幅已更新", "success");
+        }
+      }
+    } catch (err) {
+      console.error("Banner upload failed:", err);
+      showToast("橫幅圖片讀取失敗，請重新選擇", "error");
+    } finally {
+      setIsUploadingBanner(false);
       e.target.value = "";
     }
   };
@@ -202,6 +272,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         username: editUsername.trim().replace("@", ""),
         avatar: editAvatar.trim(),
         bio: editBio.trim(),
+        ...(canEditBanner ? { banner: editBanner.trim() } : {}),
       });
     } else {
       onUpdateBio(editBio.trim());
@@ -234,7 +305,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           return savedPosts.filter((p) => targetFolder.postIds.includes(p.id));
         })();
 
-  const displayedPosts = activeSubTab === "my_posts" ? userPosts : filteredSavedPosts;
+  const pinnedSet = new Set(user.pinnedPostIds || []);
+  const orderedUserPosts = [...userPosts].sort((a, b) => {
+    const aPinned = pinnedSet.has(a.id) ? 1 : 0;
+    const bPinned = pinnedSet.has(b.id) ? 1 : 0;
+    if (aPinned !== bPinned) return bPinned - aPinned;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
+  const displayedPosts = activeSubTab === "my_posts" ? orderedUserPosts : filteredSavedPosts;
 
   const formatCountdown = (iso: string) => {
     const diffMs = new Date(iso).getTime() - Date.now();
@@ -283,24 +361,73 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   return (
     <div className="w-full max-w-2xl mx-auto space-y-4 pt-1 pb-6 px-1 sm:px-0">
       {/* Profile Card */}
+      {(() => {
+        const theme = getResolvedProfileTheme(user);
+        const frame = getResolvedAvatarFrame(user);
+        const hasFrame = frame.id !== "default";
+        const isMax = hasPlanTier(user, "max");
+        const safeWebsite = isMax ? normalizeSafeOfficialHref(user.officialLinks?.website, "website") : null;
+        const safeStore = isMax ? normalizeSafeOfficialHref(user.officialLinks?.store, "store") : null;
+        const safeContact = isMax ? normalizeSafeOfficialHref(user.officialLinks?.contact, "contact") : null;
+        return (
       <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-xs relative overflow-hidden">
-        <div className="h-20 sm:h-24 bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-500 -m-5 mb-0 relative">
+        <div className={`h-24 sm:h-28 bg-gradient-to-r ${theme.bannerClass} -m-5 mb-0 relative border-b border-slate-100 overflow-hidden`}>
+          {safeUserBanner && (
+            <>
+              <img
+                src={safeUserBanner}
+                alt="帳戶橫幅"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/20 pointer-events-none" />
+            </>
+          )}
+
+          {/* Banner Edit Button (PRO / MAX only) */}
+          {canEditBanner && (
+            <label
+              className="absolute top-3 left-3 z-10 px-2.5 py-1.5 bg-black/45 hover:bg-black/60 text-white rounded-full backdrop-blur-sm text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-all shadow-sm whitespace-nowrap"
+              title="修改帳戶橫幅"
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>{isUploadingBanner ? "處理中..." : "更換橫幅"}</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => handleBannerFileUpload(e, true)}
+                className="hidden"
+              />
+            </label>
+          )}
+
           {/* Top-Right Settings Gear Icon Button */}
-          <button
-            onClick={() => setIsSettingsModalOpen(true)}
-            className="absolute top-3 right-3 p-2 bg-white/90 hover:bg-white text-slate-700 rounded-full shadow-sm backdrop-blur-sm transition-all cursor-pointer flex items-center gap-1.5 text-xs font-semibold z-10"
-            title="帳號與個人設定"
-          >
-            <Settings className="w-4 h-4 text-slate-700" />
-            <span className="pr-1 text-slate-800">設定</span>
-          </button>
+          <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
+            {onOpenStudio && (
+              <button
+                onClick={() => onOpenStudio("appearance")}
+                className="p-2 bg-white/90 hover:bg-white text-slate-700 rounded-full shadow-sm backdrop-blur-sm transition-all cursor-pointer flex items-center gap-1 text-xs font-semibold"
+                title="管理中心"
+              >
+                <BarChart3 className="w-4 h-4 text-emerald-600" />
+                <span className="pr-1 hidden sm:inline text-slate-800">管理中心</span>
+              </button>
+            )}
+            <button
+              onClick={() => setIsSettingsModalOpen(true)}
+              className="p-2 bg-white/90 hover:bg-white text-slate-700 rounded-full shadow-sm backdrop-blur-sm transition-all cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
+              title="帳號與個人設定"
+            >
+              <Settings className="w-4 h-4 text-slate-700" />
+              <span className="pr-1 text-slate-800">設定</span>
+            </button>
+          </div>
         </div>
 
         <div className="relative pt-3 flex items-start justify-between">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="relative group shrink-0">
-              {user?.isPlus ? (
-                <div className="p-[3px] rounded-[18px] bg-gradient-to-tr from-emerald-300 via-teal-300 to-emerald-400 shadow-md -mt-10 sm:-mt-12">
+              {hasFrame ? (
+                <div className={`p-[3px] rounded-[18px] shadow-md -mt-10 sm:-mt-12 ${frame.ringClass}`}>
                   <img
                     src={user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"}
                     alt={user?.name || "User"}
@@ -326,23 +453,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-1.5 truncate">
                   {user.name}
-                  {isAdmin ? (
+                  {isAdmin && (
                     <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方管理員" />
-                  ) : (
-                    <Sparkles className="w-4 h-4 text-emerald-500 fill-emerald-500 shrink-0" />
                   )}
                 </h2>
-                {user.isPlus && (
-                  <span className="bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-2xs shrink-0">
-                    PLUS
-                  </span>
-                )}
-                {isAdmin && (
-                  <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-0.5 border border-amber-200 shrink-0">
-                    <Crown className="w-3 h-3 text-amber-600" />
-                    官方管理員
-                  </span>
-                )}
+                <TierBadge user={user} showCreatorTag showVerifiedDateInline />
               </div>
               <p className="text-xs text-slate-400 font-medium mt-0.5">
                 {formatHandle(user.username)}
@@ -358,6 +473,47 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <span className="hidden sm:inline">編輯資料</span>
           </button>
         </div>
+
+        {/* Official CTA Buttons (MAX only) */}
+        {(safeWebsite || safeStore || safeContact) && (
+          <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            {safeWebsite && (
+              <a
+                href={safeWebsite}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-bold transition-colors"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>{user.officialLinks?.websiteLabel || "官方網站"}</span>
+                <ExternalLink className="w-3 h-3 opacity-70" />
+              </a>
+            )}
+            {safeStore && (
+              <a
+                href={safeStore}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{user.officialLinks?.storeLabel || "官方商店"}</span>
+                <ExternalLink className="w-3 h-3 opacity-70" />
+              </a>
+            )}
+            {safeContact && (
+              <a
+                href={safeContact}
+                target={safeContact.startsWith("http") ? "_blank" : undefined}
+                rel={safeContact.startsWith("http") ? "noopener noreferrer nofollow" : undefined}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{user.officialLinks?.contactLabel || "聯絡我們"}</span>
+              </a>
+            )}
+          </div>
+        )}
 
         {/* Bio Section */}
         <div className="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-600">
@@ -398,36 +554,38 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         </div>
 
         {/* Friends Shortcut Button */}
-        <div className="mt-3 flex items-center justify-between bg-slate-50 hover:bg-emerald-50/60 p-3 rounded-2xl border border-slate-100 hover:border-emerald-200 transition-all">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center font-bold shadow-xs">
+        <div className="mt-3 flex items-center justify-between gap-3 bg-slate-50 hover:bg-emerald-50/60 p-3 rounded-2xl border border-slate-100 hover:border-emerald-200 transition-all">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center font-bold shadow-xs shrink-0">
               <Users className="w-4 h-4" />
             </div>
-            <div>
-              <span className="text-xs font-bold text-slate-800">好友社群</span>
-              <p className="text-[10px] text-slate-400">點擊查看或管理您的好友夥伴名單</p>
+            <div className="min-w-0">
+              <span className="text-xs font-bold text-slate-800 block">好友社群</span>
+              <p className="text-[10px] text-slate-400 leading-snug">點擊查看或管理您的好友夥伴名單</p>
             </div>
           </div>
           <button
             onClick={() => setIsFriendsModalOpen(true)}
-            className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
+            className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-3.5 h-3.5 shrink-0" />
             <span>{resolveFriendUsers(user.friends || [], allUsers).length} 好友</span>
           </button>
         </div>
 
         {/* Birthdate & Assurance banner */}
-        <div className="mt-4 p-3 bg-emerald-50/80 rounded-2xl border border-emerald-200/80 text-xs text-emerald-900 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="mt-4 p-3 bg-emerald-50/80 rounded-2xl border border-emerald-200/80 text-xs text-emerald-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+          <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>
+            <span className="whitespace-nowrap">
               出生日期：<strong className="font-bold">{user.birthDate || "未設定"}</strong>
             </span>
           </div>
-          <span className="text-[10px] text-emerald-700 font-medium">年齡不影響任何服務體驗</span>
+          <span className="text-[10px] text-emerald-700 font-medium pl-6 sm:pl-0">年齡不影響任何服務體驗</span>
         </div>
       </div>
+        );
+      })()}
 
       {/* Sub Tabs: My Posts / Scheduled / Saved */}
       <div className="bg-white p-1.5 rounded-2xl border border-slate-100 flex items-center gap-1 shadow-xs">
@@ -673,6 +831,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     onDeletePost={onDeletePost}
                     onDeleteComment={onDeleteComment}
                     onVotePoll={onVotePoll}
+                    isPinned={pinnedSet.has(post.id)}
+                    onTogglePinPost={onTogglePinPost}
+                    trafficSource="profile"
                   />
                 </div>
               ))
@@ -734,6 +895,50 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
 
             <form onSubmit={handleSaveProfile} className="space-y-4">
+              {/* Custom Account Banner (PRO / MAX only) */}
+              {canEditBanner && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      帳戶橫幅圖片（pro / max 專屬）
+                    </label>
+                    {editBanner && (
+                      <button
+                        type="button"
+                        onClick={() => setEditBanner("")}
+                        className="text-[11px] font-bold text-rose-500 hover:text-rose-600 cursor-pointer"
+                      >
+                        恢復預設橫幅
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative h-24 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 flex items-center justify-center">
+                    {editBanner ? (
+                      <img src={editBanner} alt="帳戶橫幅預覽" className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-[11px] text-slate-400">目前使用主題漸層橫幅</span>
+                    )}
+                    <label className="absolute bottom-2 right-2 px-3 py-1.5 bg-white/95 hover:bg-white text-slate-700 rounded-xl text-[11px] font-bold cursor-pointer shadow-sm border border-slate-200 flex items-center gap-1">
+                      <Upload className="w-3 h-3" />
+                      <span>{isUploadingBanner ? "處理中..." : "上傳橫幅"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => handleBannerFileUpload(e, false)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    value={editBanner}
+                    onChange={(e) => setEditBanner(e.target.value)}
+                    placeholder="或貼上橫幅圖片網址 (https://...)"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                  />
+                </div>
+              )}
+
               {/* Avatar Preview & Selection */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700">個人大頭貼</label>

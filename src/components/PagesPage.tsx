@@ -753,16 +753,16 @@ export const PagesPage: React.FC<PagesPageProps> = ({
                   />
                 </div>
 
-                {/* Tag pills */}
+                {/* Tag filter pills (clean wrapped grid, zero clipping/scrollbar) */}
                 {allTags.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto py-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <button
                       type="button"
                       onClick={() => setSelectedTag(null)}
-                      className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
                         selectedTag === null
-                          ? "bg-emerald-600 text-white"
-                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                          : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700 hover:text-emerald-700 dark:hover:text-emerald-300"
                       }`}
                     >
                       全部標籤
@@ -772,10 +772,10 @@ export const PagesPage: React.FC<PagesPageProps> = ({
                         key={t}
                         type="button"
                         onClick={() => setSelectedTag(selectedTag === t ? null : t)}
-                        className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
                           selectedTag === t
-                            ? "bg-emerald-600 text-white"
-                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                            : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700 hover:text-emerald-700 dark:hover:text-emerald-300"
                         }`}
                       >
                         #{t}
@@ -800,21 +800,21 @@ export const PagesPage: React.FC<PagesPageProps> = ({
                         key={page.id}
                         className="bg-white rounded-3xl p-4 border border-slate-100 shadow-xs hover:shadow-md transition-all flex flex-col justify-between space-y-3"
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start justify-between gap-2.5">
                           <div
                             onClick={() => setSelectedPageId(page.id)}
-                            className="flex items-center gap-3 cursor-pointer group"
+                            className="flex items-center gap-3 cursor-pointer group min-w-0 flex-1"
                           >
                             <img
                               src={page.avatar}
                               alt={page.name}
                               className="w-12 h-12 rounded-full object-cover border border-emerald-200 shrink-0"
                             />
-                            <div>
-                              <h4 className="text-xs font-black text-slate-800 group-hover:text-emerald-600 transition-colors">
+                            <div className="min-w-0 flex-1">
+                              <h4 className="text-xs font-black text-slate-800 group-hover:text-emerald-600 transition-colors break-words leading-snug">
                                 {page.name}
                               </h4>
-                              <p className="text-[10px] text-slate-400 font-mono">
+                              <p className="text-[10px] text-slate-400 font-mono truncate">
                                 {formatHandle(page.handle || page.name, "@page")}
                               </p>
                               <span className="text-[10px] text-slate-500">
@@ -826,7 +826,7 @@ export const PagesPage: React.FC<PagesPageProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleFollow(page.id)}
-                            className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
                               following
                                 ? "bg-slate-100 text-slate-600 hover:bg-rose-50 hover:text-rose-600"
                                 : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
