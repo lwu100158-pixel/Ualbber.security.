@@ -10,6 +10,7 @@ import {
   Search,
   Tag,
   CheckCircle2,
+  BadgeCheck,
   CalendarCheck,
   Clock,
   Lock,
@@ -322,13 +323,16 @@ export const PagesPage: React.FC<PagesPageProps> = ({
 
               {/* Title & Handles */}
               <div className="mt-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-black text-slate-800">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <h2 className="text-lg font-black text-slate-800 break-words leading-snug">
                     {selectedPage.name}
                   </h2>
-                  <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                    官方粉專
+                  <span
+                    title="官方粉專"
+                    aria-label="官方粉專"
+                    className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0"
+                  >
+                    <BadgeCheck className="w-3.5 h-3.5" />
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 font-mono font-medium">
@@ -811,9 +815,18 @@ export const PagesPage: React.FC<PagesPageProps> = ({
                               className="w-12 h-12 rounded-full object-cover border border-emerald-200 shrink-0"
                             />
                             <div className="min-w-0 flex-1">
-                              <h4 className="text-xs font-black text-slate-800 group-hover:text-emerald-600 transition-colors break-words leading-snug">
-                                {page.name}
-                              </h4>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <h4 className="text-xs font-black text-slate-800 group-hover:text-emerald-600 transition-colors break-words leading-snug">
+                                  {page.name}
+                                </h4>
+                                <span
+                                  title="官方粉專"
+                                  aria-label="官方粉專"
+                                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                >
+                                  <BadgeCheck className="w-3 h-3" />
+                                </span>
+                              </div>
                               <p className="text-[10px] text-slate-400 font-mono truncate">
                                 {formatHandle(page.handle || page.name, "@page")}
                               </p>

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { backdropCloseHandlers } from "../lib/backdropClose";
 import {
   BarChart3,
   Clock,
@@ -139,8 +140,10 @@ export const CreatorStudioPanel: React.FC<CreatorStudioPanelProps> = ({
   const [memberHandleInput, setMemberHandleInput] = useState("");
   const [memberRole, setMemberRole] = useState<"admin" | "editor" | "responder">("editor");
 
+  const wasOpenRef = React.useRef(false);
+
   React.useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setActiveTab(initialTab);
       setAvatarFrame(user.avatarFrame || "default");
       setThemeColor(user.profileThemeColor || "emerald");
@@ -160,7 +163,11 @@ export const CreatorStudioPanel: React.FC<CreatorStudioPanelProps> = ({
       });
       setAutoReplyRules(Array.isArray(user.autoReplyRules) ? user.autoReplyRules : []);
       setTeamMembers(Array.isArray(user.teamMembers) ? user.teamMembers : []);
+    } else if (isOpen) {
+      setAutoReplyRules(Array.isArray(user.autoReplyRules) ? user.autoReplyRules : []);
+      setTeamMembers(Array.isArray(user.teamMembers) ? user.teamMembers : []);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, initialTab, user]);
 
   // Real analytics computed from user's actual posts
@@ -469,7 +476,7 @@ export const CreatorStudioPanel: React.FC<CreatorStudioPanelProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fadeIn"
-      onClick={onClose}
+      {...backdropCloseHandlers(onClose)}
     >
       <div
         className="bg-white rounded-3xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden"

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { backdropCloseHandlers } from "../lib/backdropClose";
 import {
   BadgeCheck,
   CalendarDays,
@@ -770,7 +771,7 @@ export const UalbberPlanPage: React.FC<UalbberPlanPageProps> = ({
       {applyingTier && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn"
-          onClick={() => setApplyingTier(null)}
+          {...backdropCloseHandlers(() => setApplyingTier(null))}
         >
           <div
             className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto"

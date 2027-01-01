@@ -423,55 +423,56 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
         </div>
 
-        <div className="relative pt-3 flex items-start justify-between">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="relative group shrink-0">
-              {hasFrame ? (
-                <div className={`p-[3px] rounded-[18px] shadow-md -mt-10 sm:-mt-12 ${frame.ringClass}`}>
-                  <img
-                    src={user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"}
-                    alt={user?.name || "User"}
-                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-2 ring-white bg-white"
-                  />
-                </div>
-              ) : (
+        <div className="relative pt-2.5 flex items-start justify-between gap-3 mb-2.5 z-10">
+          <div className="relative group shrink-0 -mt-12 sm:-mt-14">
+            {hasFrame ? (
+              <div className={`p-[3px] rounded-[18px] shadow-md ${frame.ringClass}`}>
                 <img
                   src={user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"}
                   alt={user?.name || "User"}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-4 ring-white shadow-md -mt-10 sm:-mt-12 bg-white"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-2 ring-white bg-white"
                 />
-              )}
-              <button
-                onClick={handleOpenEditProfile}
-                className="absolute -bottom-1 -right-1 bg-emerald-500 hover:bg-emerald-600 text-white p-1.5 rounded-full shadow-xs cursor-pointer transition-transform hover:scale-110 z-10"
-                title="修改個人資料與大頭貼"
-              >
-                <Camera className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h2 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-1.5 truncate">
-                  {user.name}
-                  {isAdmin && (
-                    <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方管理員" />
-                  )}
-                </h2>
-                <TierBadge user={user} showCreatorTag showVerifiedDateInline />
               </div>
-              <p className="text-xs text-slate-400 font-medium mt-0.5">
-                {formatHandle(user.username)}
-              </p>
-            </div>
+            ) : (
+              <img
+                src={user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"}
+                alt={user?.name || "User"}
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-4 ring-white shadow-md bg-white"
+              />
+            )}
+            <button
+              onClick={handleOpenEditProfile}
+              className="absolute -bottom-1 -right-1 bg-emerald-500 hover:bg-emerald-600 text-white p-1.5 rounded-full shadow-xs cursor-pointer transition-transform hover:scale-110 z-10"
+              title="修改個人資料與大頭貼"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           <button
             onClick={handleOpenEditProfile}
-            className="px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200/80 hover:border-emerald-300 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 ml-2"
+            className="px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200/80 hover:border-emerald-300 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0 whitespace-nowrap"
           >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">編輯資料</span>
+            <Edit3 className="w-3.5 h-3.5 shrink-0" />
+            <span>編輯資料</span>
           </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <h2 className="text-base sm:text-lg font-bold text-slate-800 break-words leading-snug">
+              {user.name}
+            </h2>
+            {isAdmin && (
+              <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方管理員" />
+            )}
+          </div>
+          <p className="text-xs text-slate-400 font-medium">
+            {formatHandle(user.username)}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <TierBadge user={user} showCreatorTag showVerifiedDateInline />
+          </div>
         </div>
 
         {/* Official CTA Buttons (MAX only) */}

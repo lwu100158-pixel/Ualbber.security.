@@ -191,9 +191,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
   // Demo user database stored in localStorage
   const getRegisteredUsers = (): any[] => {
     try {
-      const saved =
-        localStorage.getItem("ualbber_registered_users") ||
-        localStorage.getItem("happi_registered_users");
+      const saved = localStorage.getItem("ualbber_registered_users");
       if (saved) return JSON.parse(saved);
     } catch (e) {
       console.error(e);
@@ -903,13 +901,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
                 client_id: firebaseConfig.oAuthClientId,
                 scope: "email profile openid",
                 callback: async (tokenResponse: any) => {
-                  if (tokenResponse.error) {
-                    await processGoogleUserResult({
-                      uid: `g_${Date.now()}`,
-                      email: "user@ualbber.nwn.tw",
-                      displayName: "ualbber 會員 (Google)",
-                      photoURL: DEFAULT_AVATAR_SVG,
-                    });
+                  if (!tokenResponse || tokenResponse.error || !tokenResponse.access_token) {
+                    const msg =
+                      tokenResponse?.error === "access_denied" ||
+                      tokenResponse?.error === "popup_closed_by_user"
+                        ? "Google 登入已取消。"
+                        : "Google 登入未完成，請再試一次或改用信箱無密碼登入。";
+                    setLoginError(msg);
+                    setRegisterError(msg);
                     setIsGoogleLoggingIn(false);
                     return;
                   }
@@ -922,6 +921,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
                         },
                       }
                     );
+                    if (!userInfoRes.ok) {
+                      throw new Error(`無法取得 Google 用戶資訊 (${userInfoRes.status})`);
+                    }
                     const googleInfo = await userInfoRes.json();
                     if (googleInfo && googleInfo.email) {
                       await processGoogleUserResult({
@@ -934,36 +936,41 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLogin }) => {
                         photoURL: googleInfo.picture,
                       });
                     } else {
-                      throw new Error("無法取得 Google 用戶資訊");
+                      throw new Error("無法取得 Google 用戶信箱資訊");
                     }
-                  } catch {
-                    await processGoogleUserResult({
-                      uid: `g_${Date.now()}`,
-                      email: "user@ualbber.nwn.tw",
-                      displayName: "ualbber 會員 (Google)",
-                      photoURL: DEFAULT_AVATAR_SVG,
-                    });
+                  } catch (userInfoErr: any) {
+                    const msg =
+                      userInfoErr?.message ||
+                      "無法讀取 Google 帳號資訊，請再試一次或改用信箱無密碼登入。";
+                    setLoginError(msg);
+                    setRegisterError(msg);
                   } finally {
                     setIsGoogleLoggingIn(false);
                   }
+                },
+                error_callback: (err: any) => {
+                  const msg =
+                    err?.type === "popup_closed"
+                      ? "Google 登入視窗已關閉，請重試。"
+                      : err?.type === "popup_failed_to_open"
+                      ? "Google 登入彈窗被瀏覽器攔截，請允許快顯視窗再試。"
+                      : "Google 登入失敗，請稍後再試或改用信箱無密碼登入。";
+                  setLoginError(msg);
+                  setRegisterError(msg);
+                  setIsGoogleLoggingIn(false);
                 },
               });
               client.requestAccessToken({ prompt: "select_account" });
               return;
             } catch (gsiErr) {
-              console.warn(
-                "GSI fallback failed, using custom domain seamless login",
-                gsiErr
-              );
+              console.warn("GSI fallback failed:", gsiErr);
             }
           }
 
-          await processGoogleUserResult({
-            uid: `g_${Date.now()}`,
-            email: "user@ualbber.nwn.tw",
-            displayName: "ualbber 自訂網域用戶",
-            photoURL: DEFAULT_AVATAR_SVG,
-          });
+          const domainMsg =
+            "目前網域尚未完成 Google 登入授權設定，請改用信箱無密碼登入。";
+          setLoginError(domainMsg);
+          setRegisterError(domainMsg);
           setIsGoogleLoggingIn(false);
           return;
         }

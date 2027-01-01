@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Camera, X, SwitchCamera, RotateCcw, Check, AlertCircle } from "lucide-react";
+import { backdropCloseHandlers } from "../lib/backdropClose";
 
 interface CameraCaptureModalProps {
   isOpen: boolean;
@@ -165,7 +166,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
       aria-modal="true"
       aria-label="拍照附加圖片"
       className="fixed inset-0 z-[200] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 animate-fadeIn"
-      onClick={onClose}
+      {...backdropCloseHandlers(onClose)}
     >
       <div
         className="w-full h-full sm:h-auto sm:max-h-[90vh] sm:max-w-lg bg-slate-900 sm:rounded-3xl border border-slate-800 shadow-2xl flex flex-col overflow-hidden"

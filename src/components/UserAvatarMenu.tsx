@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import { UserCheck, UserX, Flag, ExternalLink, MoreVertical } from "lucide-react";
+import { UserCheck, UserX, Flag, ExternalLink, MoreVertical, BadgeCheck } from "lucide-react";
 import { formatHandle, isReportProtectedTarget } from "../utils";
 import { getResolvedAvatarFrame } from "../lib/planConfig";
 import { TierBadge } from "./TierBadge";
@@ -118,8 +118,12 @@ export const UserAvatarMenu: React.FC<UserAvatarMenuProps> = ({
               <span className="truncate max-w-full">{user.name}</span>
               {!isTargetPage && <TierBadge user={tierSource} compact />}
               {isTargetPage && (
-                <span className="bg-emerald-100 text-emerald-800 text-[9px] font-black px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap">
-                  官方粉專
+                <span
+                  title="官方粉專"
+                  aria-label="官方粉專"
+                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0"
+                >
+                  <BadgeCheck className="w-3 h-3" />
                 </span>
               )}
             </div>

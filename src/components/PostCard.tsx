@@ -34,6 +34,7 @@ import {
   BookOpen,
   CalendarClock,
   Zap,
+  BadgeCheck,
 } from "lucide-react";
 import { Post, Comment, User, FanPage, ReactionType, ChatMessage, SharedPostSnippet, AttachmentItem } from "../types";
 import { auth, rtdb } from "../firebase";
@@ -50,6 +51,7 @@ import { TierBadge } from "./TierBadge";
 import { hasPlanTier } from "../lib/planConfig";
 import { getAuthHeaders } from "../lib/apiAuth";
 import { incrementPostViewInFirestore } from "../services/firestoreService";
+import { renderPairedInlineMarkdown, renderRichAiText } from "../lib/pairedMarkdown";
 import { Pin } from "lucide-react";
 
 const viewedPostIdsThisSession = new Set<string>();
@@ -806,81 +808,88 @@ export const PostCard: React.FC<PostCardProps> = ({
     );
   };
 
-  // Format content text with interactive hashtag chips & @mentions (only friends or AI)
+  // Format content text with paired Markdown (**bold**, *italic*, ~~strike~~, `code`), interactive hashtag chips & @mentions (only friends or AI)
   const renderFormattedContent = (text: string, isDark = false, scopeAuthor?: User | null) => {
-    const parts = text.split(/(#[a-zA-Z0-9_\u4e00-\u9fa5]+|@[a-zA-Z0-9_\u4e00-\u9fa5]+(?:\.[a-zA-Z0-9_\u4e00-\u9fa5]+)*)/g);
     const effectiveScopeAuthor = scopeAuthor !== undefined ? scopeAuthor : postAuthorUser;
-    return parts.map((part, i) => {
-      if (part.startsWith("#")) {
-        const tag = part.substring(1);
-        return (
-          <button
-            key={i}
-            onClick={(e) => {
-              e.stopPropagation();
-              onHashtagClick(tag);
-            }}
-            className={`${
-              isDark
-                ? "text-emerald-300 hover:text-emerald-200 font-bold"
-                : "text-emerald-600 hover:text-emerald-700 font-semibold"
-            } inline-block hover:underline cursor-pointer transition-colors px-0.5`}
-          >
-            {part}
-          </button>
-        );
-      }
-      if (part.startsWith("@")) {
-        const mentionTarget = part.substring(1).trim();
-        const cleanTarget = mentionTarget.toLowerCase();
-
-        const matchedUser = allUsers?.find((u) => {
-          if (!u || checkIsGuest(u)) return false;
-          const cleanUsername = (u.username || "").replace(/^@+/, "").toLowerCase();
-          const cleanName = (u.name || "").toLowerCase();
-          const cleanId = (u.id || "").toLowerCase();
-          return (
-            cleanUsername === cleanTarget ||
-            cleanName === cleanTarget ||
-            cleanId === cleanTarget ||
-            (cleanUsername === "ualbber.ai" && (cleanTarget === "ualbber.ai" || cleanTarget === "ualbber"))
-          );
-        });
-
-        const isMentionAllowed = Boolean(
-          matchedUser &&
-            (isAiMentionUser(matchedUser) ||
-              isFriendPair(effectiveScopeAuthor, matchedUser) ||
-              isFriendPair(viewerUser, matchedUser))
-        );
-
-        // 只有在系統中存在且為好友或 @ualbber.ai 時，才渲染為可點擊的提及標籤
-        if (matchedUser && isMentionAllowed) {
+    const renderMentionsAndHashtags = (segment: string, keyPrefix: string) => {
+      const parts = segment.split(/(#[a-zA-Z0-9_\u4e00-\u9fa5]+|@[a-zA-Z0-9_\u4e00-\u9fa5]+(?:\.[a-zA-Z0-9_\u4e00-\u9fa5]+)*)/g);
+      return parts.map((part, i) => {
+        if (part.startsWith("#")) {
+          const tag = part.substring(1);
           return (
             <button
-              key={i}
-              type="button"
+              key={`${keyPrefix}-h-${i}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onViewProfile?.(matchedUser.id);
+                onHashtagClick(tag);
               }}
               className={`${
                 isDark
-                  ? "text-emerald-200 bg-emerald-950/80 hover:bg-emerald-900 hover:text-emerald-100 border-emerald-500/50"
-                  : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-700 border-emerald-100/80"
-              } font-bold px-1 py-0.5 rounded-md border inline-block mx-0.5 cursor-pointer hover:underline transition-colors`}
-              title={`查看 ${matchedUser.name} 的個人主頁`}
+                  ? "text-emerald-300 hover:text-emerald-200 font-bold"
+                  : "text-emerald-600 hover:text-emerald-700 font-semibold"
+              } inline-block hover:underline cursor-pointer transition-colors px-0.5`}
             >
               {part}
             </button>
           );
         }
+        if (part.startsWith("@")) {
+          const mentionTarget = part.substring(1).trim();
+          const cleanTarget = mentionTarget.toLowerCase();
 
-        // 若不是好友或 AI，直接以一般文字顯示
-        return <span key={i}>{part}</span>;
-      }
-      return <span key={i}>{part}</span>;
-    });
+          const matchedUser = allUsers?.find((u) => {
+            if (!u || checkIsGuest(u)) return false;
+            const cleanUsername = (u.username || "").replace(/^@+/, "").toLowerCase();
+            const cleanName = (u.name || "").toLowerCase();
+            const cleanId = (u.id || "").toLowerCase();
+            return (
+              cleanUsername === cleanTarget ||
+              cleanName === cleanTarget ||
+              cleanId === cleanTarget ||
+              (cleanUsername === "ualbber.ai" && (cleanTarget === "ualbber.ai" || cleanTarget === "ualbber"))
+            );
+          });
+
+          const isMentionAllowed = Boolean(
+            matchedUser &&
+              (isAiMentionUser(matchedUser) ||
+                isFriendPair(effectiveScopeAuthor, matchedUser) ||
+                isFriendPair(viewerUser, matchedUser))
+          );
+
+          // 只有在系統中存在且為好友或 @ualbber.ai 時，才渲染為可點擊的提及標籤
+          if (matchedUser && isMentionAllowed) {
+            return (
+              <button
+                key={`${keyPrefix}-m-${i}`}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onViewProfile?.(matchedUser.id);
+                }}
+                className={`${
+                  isDark
+                    ? "text-emerald-200 bg-emerald-950/80 hover:bg-emerald-900 hover:text-emerald-100 border-emerald-500/50"
+                    : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-700 border-emerald-100/80"
+                } font-bold px-1 py-0.5 rounded-md border inline-block mx-0.5 cursor-pointer hover:underline transition-colors`}
+                title={`查看 ${matchedUser.name} 的個人主頁`}
+              >
+                {part}
+              </button>
+            );
+          }
+
+          return <span key={`${keyPrefix}-m-${i}`}>{part}</span>;
+        }
+        return <span key={`${keyPrefix}-t-${i}`}>{part}</span>;
+      });
+    };
+
+    return renderPairedInlineMarkdown(
+      text,
+      { isDark, renderPlainSegment: renderMentionsAndHashtags },
+      "fmt"
+    );
   };
 
   // Age restriction check for post (免除年齡屏蔽)
@@ -1000,9 +1009,12 @@ export const PostCard: React.FC<PostCardProps> = ({
                 <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方管理員" />
               )}
               {post.isPagePost && (
-                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-1.5 py-0.5 rounded-md inline-flex items-center gap-0.5 border border-emerald-300 shrink-0 whitespace-nowrap leading-none">
-                  <Flag className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                  官方粉專
+                <span
+                  title="官方粉專"
+                  aria-label="官方粉專"
+                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 shrink-0"
+                >
+                  <BadgeCheck className="w-3 h-3" />
                 </span>
               )}
               {isPinned && (
@@ -1852,9 +1864,15 @@ export const PostCard: React.FC<PostCardProps> = ({
               </button>
             )}
           </div>
-          <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">
-            {aiInsightResult.text}
-          </p>
+          {isAiInsightLoading ? (
+            <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">
+              {aiInsightResult.text}
+            </p>
+          ) : (
+            <div className="text-slate-700 leading-relaxed">
+              {renderRichAiText(aiInsightResult.text)}
+            </div>
+          )}
         </div>
       )}
 

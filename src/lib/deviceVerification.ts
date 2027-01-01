@@ -332,7 +332,8 @@ export function subscribeDeviceApprovalRequest(
 export function subscribeIncomingDeviceApprovals(
   userId: string,
   currentDeviceId: string,
-  onPendingList: (requests: DeviceAuthRequest[]) => void
+  onPendingList: (requests: DeviceAuthRequest[]) => void,
+  onError?: (err: Error) => void
 ): () => void {
   const fbUser = auth.currentUser;
   if (!rtdb || !fbUser || !fbUser.emailVerified) {
@@ -361,13 +362,15 @@ export function subscribeIncomingDeviceApprovals(
             typeof item.purpose === "string" &&
             item.status === "pending" &&
             item.requesterDeviceId !== currentDeviceId &&
-            (item.expiresAt || 0) > now
+            typeof item.expiresAt === "number" &&
+            item.expiresAt > now
         )
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       onPendingList(pending);
     },
-    () => {
+    (err) => {
       onPendingList([]);
+      onError?.(err);
     }
   );
 }

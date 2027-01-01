@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { User, FanPage } from "../types";
 import { compressImage } from "../utils";
+import { backdropCloseHandlers } from "../lib/backdropClose";
 
 interface PageApplyModalProps {
   isOpen: boolean;
@@ -162,7 +163,7 @@ export const PageApplyModal: React.FC<PageApplyModalProps> = ({
     <div
       id="page-apply-modal-backdrop"
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fadeIn"
-      onClick={onClose}
+      {...backdropCloseHandlers(onClose)}
     >
       <div
         id="page-apply-modal-card"

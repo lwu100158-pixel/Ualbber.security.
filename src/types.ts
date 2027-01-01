@@ -504,6 +504,7 @@ export interface FeedbackItem {
   content: string;
   imageUrl?: string;
   images?: string[];
+  videos?: string[];
   status: FeedbackStatus;
   createdAt: string;
   updatedAt?: string;

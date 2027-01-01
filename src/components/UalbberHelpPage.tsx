@@ -28,6 +28,11 @@ import { FeedbackItem, User } from "../types";
 import { TermTab } from "./TermsModal";
 import { FeedbackChatModal } from "./FeedbackChatModal";
 import { getFeedbackTicketNumber } from "../utils";
+import {
+  PLAN_DEFINITIONS,
+  getEffectivePlanTier,
+  formatUploadLimitLabel,
+} from "../lib/planConfig";
 
 export type HelpSection = "faq" | "membership" | "security" | "feedback";
 
@@ -57,8 +62,8 @@ const FAQ_ITEMS: FaqItem[] = [
     category: "一般與發文",
     question: "發布貼文或私訊可以上傳多大的檔案？",
     answer:
-      "免費版會員在貼文中單次可上傳最高 25MB 的檔案，私訊聊天室上限為 1MB。升級 ualbber plus 後，貼文與私訊分別額外增加 25MB（貼文最高 50MB、私訊最高 26MB），並透過雲端儲存空間安全傳送。",
-    keywords: ["上傳", "檔案", "大小", "MB", "附件", "限制", "plus"],
+      "依會員方案不同：免費版貼文 25MB／私訊 1MB；ualbber plus 貼文 50MB／私訊 26MB；ualbber pro 貼文 200MB／私訊 100MB；ualbber max 貼文與私訊皆支援最高 1GB 大容量上傳。",
+    keywords: ["上傳", "檔案", "大小", "MB", "GB", "附件", "限制", "plus", "pro", "max"],
   },
   {
     id: "faq-edit-delete",
@@ -97,8 +102,8 @@ const FAQ_ITEMS: FaqItem[] = [
     category: "ualbber.ai 助手",
     question: "要怎麼在貼文或留言中呼叫 ualbber.ai？",
     answer:
-      "在發布貼文或留言內容中輸入 @ualbber.ai 並加上你的問題，送出後 AI 助手就會自動回覆你。免費版每日可使用 15 次，ualbber plus 會員每日可使用 30 次。",
-    keywords: ["ai", "ualbber.ai", "標記", "次數", "額度", "上限"],
+      "在發布貼文或留言內容中輸入 @ualbber.ai 並加上你的問題，送出後助手就會自動回覆。每日額度：免費版 15 次、plus 30 次、pro 150 次（含摘要與語氣改寫）、max 500 次（再加品牌風格與留言情緒分析）。",
+    keywords: ["ai", "ualbber.ai", "標記", "次數", "額度", "上限", "plus", "pro", "max"],
   },
   {
     id: "faq-notifications",
@@ -120,29 +125,74 @@ const FAQ_ITEMS: FaqItem[] = [
 
 const MEMBERSHIP_PERKS = [
   {
-    feature: "ualbber.AI 每日使用額度",
-    free: "15 次 / 天",
-    plus: "30 次 / 天",
+    feature: "ualbber.AI 每日額度",
+    free: "15 次",
+    plus: "30 次",
+    pro: "150 次",
+    max: "500 次",
   },
   {
-    feature: "貼文檔案上傳上限",
+    feature: "智慧寫作與分析工具",
+    free: "—",
+    plus: "—",
+    pro: "摘要／語氣改寫",
+    max: "再加品牌風格／情緒分析",
+  },
+  {
+    feature: "貼文單檔上傳上限",
     free: "25 MB",
-    plus: "50 MB（+25 MB）",
+    plus: "50 MB",
+    pro: "200 MB",
+    max: "1 GB",
   },
   {
-    feature: "私訊聊天檔案上傳上限",
+    feature: "私訊單檔上傳上限",
     free: "1 MB",
-    plus: "26 MB（+25 MB）",
+    plus: "26 MB",
+    pro: "100 MB",
+    max: "1 GB",
   },
   {
     feature: "動態牆廣告體驗",
-    free: "每 7 則貼文出現廣告",
-    plus: "完全免廣告，專注當下",
+    free: "每 7 則顯示",
+    plus: "免廣告",
+    pro: "免廣告",
+    max: "免廣告",
   },
   {
-    feature: "個人頭像專屬造型",
+    feature: "主頁與頭像專屬造型",
     free: "標準外框",
-    plus: "薄荷綠漸層專屬外框",
+    plus: "薄荷綠外框",
+    pro: "進階外框／主題色／橫幅",
+    max: "流光外框／官方認證標章",
+  },
+  {
+    feature: "置頂／草稿／編輯時限",
+    free: "0 則／3 篇／—",
+    plus: "1 則／5 篇／5 分鐘",
+    pro: "3 則／30 篇／15 分鐘",
+    max: "5 則／100 篇／60 分鐘",
+  },
+  {
+    feature: "排程發文天數",
+    free: "—",
+    plus: "7 天",
+    pro: "30 天",
+    max: "365 天",
+  },
+  {
+    feature: "數據分析",
+    free: "—",
+    plus: "—",
+    pro: "基礎分析",
+    max: "完整分析／匯出報表",
+  },
+  {
+    feature: "自動回覆與團隊管理",
+    free: "—",
+    plus: "—",
+    pro: "—",
+    max: "支援（含官方按鈕）",
   },
 ];
 
@@ -453,74 +503,158 @@ export const UalbberHelpPage: React.FC<UalbberHelpPageProps> = ({
       )}
 
       {/* SECTION 2: MEMBERSHIP GUIDE */}
-      {activeSection === "membership" && (
-        <div className="bg-white rounded-3xl border border-emerald-100 shadow-xs p-5 sm:p-6 space-y-5">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-black text-slate-900">
-                  ualbber plus 會員說明
-                </h2>
-                {user?.isPlus ? (
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-gradient-to-r from-emerald-400 to-teal-400 text-white">
-                    目前方案：PLUS
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                    目前方案：免費版
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500">
-                定價為 NT$30 / 月 或 NT$300 / 年（年制省 2 個月），隨時可升級體驗完整福利。
-              </p>
-            </div>
+      {activeSection === "membership" && (() => {
+        const currentTier = getEffectivePlanTier(user);
+        const currentPlanDef = PLAN_DEFINITIONS[currentTier];
+        const tierBadgeCls =
+          currentTier === "max"
+            ? "bg-gradient-to-r from-amber-500 via-emerald-500 to-sky-500 text-white"
+            : currentTier === "pro"
+            ? "bg-gradient-to-r from-violet-500 to-indigo-500 text-white"
+            : currentTier === "plus"
+            ? "bg-gradient-to-r from-emerald-400 to-teal-400 text-white"
+            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
 
-            {membershipEnabled && !user?.isGuest && (
-              <button
-                type="button"
-                onClick={onOpenPlan}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-500 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black shadow-xs transition-all cursor-pointer inline-flex items-center gap-1.5"
-              >
-                <span>前往 ualbber plan</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Comparison Table */}
-          <div className="rounded-2xl border border-slate-200/80 overflow-hidden">
-            <div className="grid grid-cols-3 bg-slate-50 px-4 py-2.5 text-[11px] font-black text-slate-600 border-b border-slate-200/80">
-              <span>項目</span>
-              <span>免費版</span>
-              <span className="text-emerald-700">ualbber plus</span>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {MEMBERSHIP_PERKS.map((row) => (
-                <div
-                  key={row.feature}
-                  className="grid grid-cols-3 px-4 py-3 text-xs items-center gap-2"
-                >
-                  <span className="font-bold text-slate-800">{row.feature}</span>
-                  <span className="text-slate-500">{row.free}</span>
-                  <span className="font-bold text-emerald-700 flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5 shrink-0" />
-                    <span>{row.plus}</span>
+        return (
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-emerald-100 dark:border-slate-800 shadow-xs p-5 sm:p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                    會員方案完整說明
+                  </h2>
+                  <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${tierBadgeCls}`}>
+                    目前方案：{currentPlanDef.name}
                   </span>
                 </div>
-              ))}
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  提供 plus、pro、max 三種付費方案，滿足日常社群、進階創作與品牌官方經營需求。
+                </p>
+              </div>
+
+              {membershipEnabled && !user?.isGuest && (
+                <button
+                  type="button"
+                  onClick={onOpenPlan}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-500 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black shadow-xs transition-all cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <span>前往 ualbber plan</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Paid Plan Cards (Plus / Pro / Max) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {(["plus", "pro", "max"] as const).map((tierKey) => {
+                const def = PLAN_DEFINITIONS[tierKey];
+                const isCurrent = currentTier === tierKey;
+                const accentBorder =
+                  tierKey === "max"
+                    ? "border-amber-200 dark:border-amber-700/60 bg-amber-50/40 dark:bg-amber-950/20"
+                    : tierKey === "pro"
+                    ? "border-violet-200 dark:border-violet-700/60 bg-violet-50/40 dark:bg-violet-950/20"
+                    : "border-emerald-200 dark:border-emerald-700/60 bg-emerald-50/40 dark:bg-emerald-950/20";
+                const accentTitle =
+                  tierKey === "max"
+                    ? "text-amber-700 dark:text-amber-300"
+                    : tierKey === "pro"
+                    ? "text-violet-700 dark:text-violet-300"
+                    : "text-emerald-700 dark:text-emerald-300";
+
+                return (
+                  <div
+                    key={tierKey}
+                    className={`rounded-2xl border p-4 space-y-3 flex flex-col ${accentBorder}`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className={`text-sm font-black ${accentTitle}`}>
+                          {def.name}
+                        </h3>
+                        {isCurrent && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                            使用中
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {def.tagline}
+                      </p>
+                      <div className="pt-1 flex items-baseline gap-1.5 flex-wrap">
+                        <span className="text-lg font-black text-slate-900 dark:text-white">
+                          NT${def.monthlyPrice}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          / 月（年繳 NT${def.yearlyPrice}）
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        貼文 {formatUploadLimitLabel(def.postUploadLimitMb)} · 私訊{" "}
+                        {formatUploadLimitLabel(def.chatUploadLimitMb)}
+                        {def.priceNote ? ` · ${def.priceNote}` : ""}
+                      </p>
+                    </div>
+
+                    <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 flex-1">
+                      {def.highlights.map((item) => (
+                        <li key={item} className="flex items-start gap-1.5 leading-snug">
+                          <Check className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${accentTitle}`} />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Full 4-Tier Comparison Table */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-700 overflow-x-auto">
+              <table className="w-full min-w-[540px] text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-black text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-700">
+                    <th className="px-4 py-2.5">項目</th>
+                    <th className="px-3 py-2.5">免費版</th>
+                    <th className="px-3 py-2.5 text-emerald-700 dark:text-emerald-300">plus</th>
+                    <th className="px-3 py-2.5 text-violet-700 dark:text-violet-300">pro</th>
+                    <th className="px-3 py-2.5 text-amber-700 dark:text-amber-300">max</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {MEMBERSHIP_PERKS.map((row) => (
+                    <tr key={row.feature} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="px-4 py-3 font-bold text-slate-800 dark:text-slate-200">
+                        {row.feature}
+                      </td>
+                      <td className="px-3 py-3 text-slate-500 dark:text-slate-400">
+                        {row.free}
+                      </td>
+                      <td className="px-3 py-3 font-bold text-emerald-700 dark:text-emerald-300">
+                        {row.plus}
+                      </td>
+                      <td className="px-3 py-3 font-bold text-violet-700 dark:text-violet-300">
+                        {row.pro}
+                      </td>
+                      <td className="px-3 py-3 font-bold text-amber-700 dark:text-amber-300">
+                        {row.max}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Important Billing Note */}
+            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/60 space-y-1.5 text-xs text-emerald-900 dark:text-emerald-200">
+              <p className="font-black">目前訂閱與開通說明</p>
+              <p className="text-emerald-800/90 dark:text-emerald-200/90 leading-relaxed">
+                升級申請送出後，官方團隊會儘快審核並開通對應方案權益；其中 ualbber max 官方認證需經人工與相關資訊審核。若有任何方案疑問，歡迎隨時透過「意見回報」與我們聯繫。
+              </p>
             </div>
           </div>
-
-          {/* Important Billing Note */}
-          <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/70 space-y-1.5 text-xs text-emerald-900">
-            <p className="font-black">目前訂閱與開通說明</p>
-            <p className="text-emerald-800/90 leading-relaxed">
-              現階段 ualbber plus 採用先行體驗開通機制，點擊「立即訂閱」後系統會直接給予 Plus 權限，尚未串接實際信用卡扣款。未來正式串接金流與訂閱到期管理後，我們會於此頁面同步公告。
-            </p>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* SECTION 3: ACCOUNT SECURITY */}
       {activeSection === "security" && (

@@ -11,6 +11,7 @@ import {
   arrayUnion,
   arrayRemove,
   increment,
+  writeBatch,
   query,
   where,
   limit,
@@ -561,6 +562,40 @@ export const removeSelfFromTargetFriends = async (targetUserId: string, myUserId
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${targetUserId}`);
+  }
+};
+
+export const removeFriendAtomic = async (myUserId: string, targetUserId: string) => {
+  if (!isFirebaseAuthenticated() || !myUserId || !targetUserId) return;
+  try {
+    const myRef = doc(db, "users", myUserId);
+    const targetRef = doc(db, "users", targetUserId);
+    const batch = writeBatch(db);
+    batch.update(myRef, { friends: arrayRemove(targetUserId) });
+
+    let shouldUpdateTarget = targetUserId !== "ualbber_ai_bot" && targetUserId !== "ualbber.ai";
+    if (shouldUpdateTarget) {
+      try {
+        const targetSnap = await getDoc(targetRef);
+        shouldUpdateTarget = targetSnap.exists();
+      } catch {
+        // Proceed with batch update if read fails; fallback handles missing docs
+      }
+    }
+    if (shouldUpdateTarget) {
+      batch.update(targetRef, { friends: arrayRemove(myUserId) });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${myUserId}->removeFriend(${targetUserId})`);
+    // Fallback to updating own doc so caller's unfriend persists even if target doc was deleted
+    try {
+      await updateDoc(doc(db, "users", myUserId), {
+        friends: arrayRemove(targetUserId),
+      });
+    } catch {
+      // ignore secondary error
+    }
   }
 };
 

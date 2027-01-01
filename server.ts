@@ -2004,15 +2004,18 @@ app.post("/api/ai/studio-assist", async (req, res) => {
       return res.status(400).json({ error: "目前還沒有足夠的留言可以分析。" });
     }
 
+    const pairedFormatHint =
+      "格式規範：如需強調重點，請務必使用完整成對的 Markdown 語法（例如 **加粗文字**、*斜體文字*、`重點代碼`），切勿出現未閉合的單邊 ** 或 *。";
+
     let prompt = "";
     if (mode === "summarize_thread") {
-      prompt = `請用繁體中文為以下長篇貼文整理出 3 點精簡重點摘要，條理清楚、口氣自然，總長不超過 150 字：\n"""\n${content}\n"""`;
+      prompt = `請用繁體中文為以下長篇貼文整理出 3 點精簡重點摘要，條理清楚、口氣自然，總長不超過 150 字。可使用成對 **粗體** 標示關鍵字。\n${pairedFormatHint}\n"""\n${content}\n"""`;
     } else if (mode === "rewrite_tone") {
-      prompt = `請用繁體中文將以下貼文改寫成「${tone}」的語氣，保留原本核心意思，不要加多餘前綴或說明文字，直接輸出改寫後內容：\n"""\n${content}\n"""`;
+      prompt = `請用繁體中文將以下貼文改寫成「${tone}」的語氣，保留原本核心意思與原本的標籤格式，不要加多餘前綴或說明文字，直接輸出改寫後內容（重要詞句可用成對 **加粗** 強調）：\n${pairedFormatHint}\n"""\n${content}\n"""`;
     } else if (mode === "brand_voice_draft") {
-      prompt = `請用繁體中文協助潤飾以下貼文，並自然符合這個品牌風格：\n- 品牌語氣：${bvTone || "專業親切"}\n- 常用關鍵詞：${bvKeywords || "無"}\n- 寫作提醒：${bvNotes || "保持清晰好讀"}\n\n原始貼文：\n"""\n${content}\n"""\n請直接輸出潤飾後的貼文內容，不要加多餘開場白。`;
+      prompt = `請用繁體中文協助潤飾以下貼文，並自然符合這個品牌風格：\n- 品牌語氣：${bvTone || "專業親切"}\n- 常用關鍵詞：${bvKeywords || "無"}\n- 寫作提醒：${bvNotes || "保持清晰好讀"}\n\n${pairedFormatHint}\n原始貼文：\n"""\n${content}\n"""\n請直接輸出潤飾後的貼文內容，不要加多餘開場白。`;
     } else {
-      prompt = `請用繁體中文分析以下社群留言的情緒與重點，輸出格式簡潔明瞭：\n1. 整體氛圍（估算正向／中立／負向比例）\n2. 大家最關心的 3 個重點\n3. 一句給作者的回覆建議\n\n留言內容：\n- ${commentsText}`;
+      prompt = `請用繁體中文分析以下社群留言的情緒與重點，輸出格式簡潔明瞭：\n1. **整體氛圍**（估算正向／中立／負向比例）\n2. **大家最關心的 3 個重點**\n3. **給作者的回覆建議**\n\n${pairedFormatHint}\n留言內容：\n- ${commentsText}`;
     }
 
     let outputText = "";
@@ -2020,17 +2023,38 @@ app.post("/api/ai/studio-assist", async (req, res) => {
     // Primary (paid features only): Vertex AI (global)
     const vertexAi = getVertexAiClient();
     if (vertexAi) {
-      try {
-        const vertexModel = (process.env.VERTEX_AI_MODEL || "gemini-3.6-flash").trim();
-        const resp = await aiRateLimiter.enqueue("gemini", () =>
-          vertexAi.models.generateContent({
-            model: vertexModel,
-            contents: prompt,
-          })
-        );
-        if (resp?.text) outputText = resp.text.trim();
-      } catch (err: any) {
-        console.warn("studio-assist vertex warning:", err?.message || err);
+      const configuredModel = (process.env.VERTEX_AI_MODEL || "").trim();
+      const candidateModels = Array.from(
+        new Set(
+          [
+            configuredModel,
+            "gemini-helium",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash",
+          ].filter(Boolean)
+        )
+      );
+      for (const modelName of candidateModels) {
+        try {
+          const resp = await aiRateLimiter.enqueue("gemini", () =>
+            vertexAi.models.generateContent({
+              model: modelName,
+              contents: prompt,
+            })
+          );
+          if (resp?.text) {
+            outputText = resp.text.trim();
+            break;
+          }
+        } catch (err: any) {
+          const msg = String(err?.message || err || "");
+          const isNotFound =
+            err?.status === 404 ||
+            err?.code === 404 ||
+            /404|NOT_FOUND|not found|was not found/i.test(msg);
+          console.warn(`studio-assist vertex warning (${modelName}):`, msg);
+          if (!isNotFound) break;
+        }
       }
     }
 

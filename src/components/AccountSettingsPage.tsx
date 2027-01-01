@@ -59,6 +59,7 @@ import {
   compressImage,
   formatHandle,
 } from "../utils";
+import { hasPlanTier, getResolvedProfileTheme } from "../lib/planConfig";
 import { SettingsThemeSelector } from "./ThemeToggle";
 
 export type SettingsTab = "overview" | "profile" | "timelimit" | "personalization" | "account";
@@ -76,6 +77,7 @@ interface AccountSettingsPageProps {
     username: string;
     avatar: string;
     bio: string;
+    banner?: string;
   }) => void;
   onUpdateBio: (newBio: string) => void;
   onUpdateTimeLimit?: (newConfig: TimeLimitConfig) => void;
@@ -126,7 +128,9 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   const [editUsername, setEditUsername] = useState(user?.username || "");
   const [editAvatar, setEditAvatar] = useState(user?.avatar || "");
   const [editBio, setEditBio] = useState(user?.bio || "");
+  const [editBanner, setEditBanner] = useState(user?.banner || "");
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [isUploadingBanner, setIsUploadingBanner] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [profileSaved, setProfileSaved] = useState(false);
 
@@ -233,6 +237,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
     setEditUsername(user?.username || "");
     setEditAvatar(user?.avatar || "");
     setEditBio(user?.bio || "");
+    setEditBanner(user?.banner || "");
     setTlEnabled(user?.timeLimit?.enabled ?? false);
     setTlCycle(user?.timeLimit?.cycle ?? "1h");
     setTlMinutes(user?.timeLimit?.limitMinutes || 30);
@@ -244,6 +249,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
     user?.username,
     user?.avatar,
     user?.bio,
+    user?.banner,
     user?.timeLimit?.enabled,
     user?.timeLimit?.cycle,
     user?.timeLimit?.limitMinutes,
@@ -297,6 +303,38 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
     }
   };
 
+  const canEditBanner = hasPlanTier(user, "pro");
+  const resolvedProfileTheme = getResolvedProfileTheme(user);
+
+  const handleBannerFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!canEditBanner) {
+      setProfileError("升級至 pro 或 max 方案即可自訂帳戶橫幅");
+      e.target.value = "";
+      return;
+    }
+    try {
+      setIsUploadingBanner(true);
+      setProfileError("");
+      const compressed = await compressImage(file, 1000, 380, 0.78);
+      if (compressed.length > 260000) {
+        const smaller = await compressImage(file, 800, 300, 0.65);
+        setEditBanner(smaller);
+      } else {
+        setEditBanner(compressed);
+      }
+    } catch (err) {
+      console.error("Banner upload failed:", err);
+      setProfileError("橫幅圖片讀取失敗，請重新選擇");
+    } finally {
+      setIsUploadingBanner(false);
+      e.target.value = "";
+    }
+  };
+
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     setProfileError("");
@@ -316,6 +354,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
         username: editUsername.trim().replace(/^@+/, ""),
         avatar: editAvatar.trim(),
         bio: editBio.trim(),
+        ...(canEditBanner ? { banner: editBanner.trim() } : {}),
       });
     } else {
       onUpdateBio(editBio.trim());
@@ -417,9 +456,9 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
       {/* Mobile Horizontal Tabs */}
       <nav
         aria-label="設定分類"
-        className="md:hidden bg-white border-b border-slate-200/80 px-2 shrink-0 overflow-x-auto"
+        className="md:hidden bg-white border-b border-slate-200/80 px-3 shrink-0 overflow-x-auto"
       >
-        <div className="grid grid-cols-5 gap-1 min-w-[340px]">
+        <div className="flex items-center gap-2 min-w-max">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -428,7 +467,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`py-3 px-1 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1 whitespace-nowrap min-h-[44px] cursor-pointer ${
+                className={`py-3 px-2.5 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-h-[44px] cursor-pointer ${
                   isActive
                     ? "border-emerald-600 text-emerald-700"
                     : "border-transparent text-slate-500 hover:text-slate-800"
@@ -565,7 +604,9 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
                             個人資料與頭像
                           </p>
                           <p className="text-xs text-slate-500 mt-0.5 truncate">
-                            修改顯示名稱、帳號 Handle、大頭貼與自我介紹 · 即時生效
+                            {canEditBanner
+                              ? "修改顯示名稱、帳號 Handle、大頭貼、橫幅與自我介紹 · 即時生效"
+                              : "修改顯示名稱、帳號 Handle、大頭貼與自我介紹 · 即時生效"}
                           </p>
                         </div>
                       </div>
@@ -726,9 +767,64 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
                     編輯個人資料
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    更新您的顯示名稱、帳號 Handle、大頭貼與自我介紹
+                    {canEditBanner
+                      ? "更新您的顯示名稱、帳號 Handle、大頭貼、帳戶橫幅與自我介紹"
+                      : "更新您的顯示名稱、帳號 Handle、大頭貼與自我介紹"}
                   </p>
                 </div>
+
+                {/* Custom Account Banner (PRO / MAX only) */}
+                {canEditBanner && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-700">
+                        帳戶橫幅圖片（pro / max 專屬）
+                      </label>
+                      {editBanner && (
+                        <button
+                          type="button"
+                          onClick={() => setEditBanner("")}
+                          className="text-xs font-bold text-rose-500 hover:text-rose-600 cursor-pointer whitespace-nowrap"
+                        >
+                          恢復預設橫幅
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className={`relative h-28 sm:h-32 rounded-2xl overflow-hidden border border-slate-200 bg-gradient-to-r ${resolvedProfileTheme.bannerClass} flex items-center justify-center`}
+                    >
+                      {editBanner ? (
+                        <img
+                          src={editBanner}
+                          alt="帳戶橫幅預覽"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-xs font-semibold text-slate-600/80 bg-white/75 backdrop-blur-xs px-3 py-1 rounded-full">
+                          目前使用主題漸層橫幅
+                        </span>
+                      )}
+                      <label className="absolute bottom-2.5 right-2.5 px-3 py-1.5 bg-white/95 hover:bg-white text-slate-700 rounded-xl text-xs font-bold cursor-pointer shadow-sm border border-slate-200 flex items-center gap-1.5">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{isUploadingBanner ? "處理中..." : "上傳橫幅"}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleBannerFileUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                    <input
+                      id="settings-banner-url"
+                      type="text"
+                      value={editBanner}
+                      onChange={(e) => setEditBanner(e.target.value)}
+                      placeholder="或貼上橫幅圖片網址 (https://...)"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                    />
+                  </div>
+                )}
 
                 {/* Avatar Upload & Presets */}
                 <div className="space-y-3">

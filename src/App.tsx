@@ -38,6 +38,7 @@ import {
   removeFriendRequestFromTargetUser,
   acceptFriendRequestOnSenderUser,
   removeSelfFromTargetFriends,
+  removeFriendAtomic,
   saveReportTicketToFirestore,
   subscribeUser,
   fetchUserFromFirestore,
@@ -143,7 +144,7 @@ import {
   respondDeviceApprovalRequest,
   subscribeIncomingDeviceApprovals,
 } from "./lib/deviceVerification";
-import { checkIsAdmin, checkIsFriend, checkIsGuest, isReportProtectedTarget, getFeedbackTicketNumber } from "./utils";
+import { checkIsAdmin, checkIsFriend, checkIsGuest, isReportProtectedTarget, getFeedbackTicketNumber, safeJsonParse } from "./utils";
 import {
   registerUserPresenceRtdb,
   setUserOfflineRtdb,
@@ -226,13 +227,14 @@ export default function App() {
 
   // Local storage state initialization
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    const saved = localStorage.getItem("ualbber_is_logged_in") || localStorage.getItem("happi_is_logged_in");
-    return saved !== null ? JSON.parse(saved) : false;
+    const saved = localStorage.getItem("ualbber_is_logged_in");
+    return safeJsonParse<boolean>(saved, false) === true;
   });
 
   const [user, setUser] = useState<User>(() => {
-    const saved = localStorage.getItem("ualbber_user") || localStorage.getItem("happi_user");
-    return saved ? JSON.parse(saved) : INITIAL_USER;
+    const saved = localStorage.getItem("ualbber_user");
+    const parsed = safeJsonParse<User | null>(saved, null);
+    return parsed && typeof parsed === "object" && parsed.id ? parsed : INITIAL_USER;
   });
 
   // Personalization Algorithm State (backed by localStorage + debounced Firestore sync)
@@ -242,15 +244,18 @@ export default function App() {
       if (u?.id) {
         const raw = localStorage.getItem(getPersonalizationStorageKey(u.id));
         if (raw) {
-          const parsed = normalizePersonalization(JSON.parse(raw));
-          if (u.personalization?.updatedAt) {
-            const localTime = new Date(parsed.updatedAt).getTime();
-            const cloudTime = new Date(u.personalization.updatedAt).getTime();
-            if (cloudTime > localTime) {
-              return normalizePersonalization(u.personalization);
+          const parsedRaw = safeJsonParse<Partial<PersonalizationProfile> | null>(raw, null);
+          if (parsedRaw) {
+            const parsed = normalizePersonalization(parsedRaw);
+            if (u.personalization?.updatedAt) {
+              const localTime = new Date(parsed.updatedAt).getTime();
+              const cloudTime = new Date(u.personalization.updatedAt).getTime();
+              if (cloudTime > localTime) {
+                return normalizePersonalization(u.personalization);
+              }
             }
+            return parsed;
           }
-          return parsed;
         }
       }
       if (u?.personalization) {
@@ -274,18 +279,21 @@ export default function App() {
   const [rankRevision, setRankRevision] = useState(0);
 
   const [posts, setPosts] = useState<Post[]>(() => {
-    const saved = localStorage.getItem("ualbber_posts") || localStorage.getItem("happi_posts");
-    return saved ? JSON.parse(saved) : INITIAL_POSTS;
+    const saved = localStorage.getItem("ualbber_posts");
+    const parsed = safeJsonParse<Post[] | null>(saved, null);
+    return Array.isArray(parsed) ? parsed : INITIAL_POSTS;
   });
 
   const [comments, setComments] = useState<Comment[]>(() => {
-    const saved = localStorage.getItem("ualbber_comments") || localStorage.getItem("happi_comments");
-    return saved ? JSON.parse(saved) : INITIAL_COMMENTS;
+    const saved = localStorage.getItem("ualbber_comments");
+    const parsed = safeJsonParse<Comment[] | null>(saved, null);
+    return Array.isArray(parsed) ? parsed : INITIAL_COMMENTS;
   });
 
   const [notifications, setNotifications] = useState<Notification[]>(() => {
-    const saved = localStorage.getItem("ualbber_notifications") || localStorage.getItem("happi_notifications");
-    return saved ? JSON.parse(saved) : INITIAL_NOTIFICATIONS;
+    const saved = localStorage.getItem("ualbber_notifications");
+    const parsed = safeJsonParse<Notification[] | null>(saved, null);
+    return Array.isArray(parsed) ? parsed : INITIAL_NOTIFICATIONS;
   });
 
   const [isPostsLoading, setIsPostsLoading] = useState<boolean>(false);
@@ -297,8 +305,9 @@ export default function App() {
   const [feedbackModalInitialTab, setFeedbackModalInitialTab] = useState<"create" | "history">("create");
   const [notifFeedbackChatItem, setNotifFeedbackChatItem] = useState<FeedbackItem | null>(null);
   const [pages, setPages] = useState<FanPage[]>(() => {
-    const saved = localStorage.getItem("ualbber_pages") || localStorage.getItem("happi_pages");
-    return saved ? JSON.parse(saved) : [];
+    const saved = localStorage.getItem("ualbber_pages");
+    const parsed = safeJsonParse<FanPage[] | null>(saved, null);
+    return Array.isArray(parsed) ? parsed : [];
   });
   const [showCreatorInviteModal, setShowCreatorInviteModal] = useState(false);
   const [showPageApplyModal, setShowPageApplyModal] = useState(false);
@@ -344,6 +353,19 @@ export default function App() {
   const isHandlingForcedLogoutRef = useRef(false);
   const registeredSessionSyncRef = useRef<string | null>(null);
   const skipNextUserFirestoreSyncRef = useRef(false);
+  const pendingLocalCommentIdsRef = useRef<Map<string, number>>(new Map());
+  const recentlyRemovedFriendIdsRef = useRef<Map<string, number>>(new Map());
+  const processedEndedPollIdsRef = useRef<Set<string>>(new Set());
+  const postsRef = useRef<Post[]>(posts);
+  postsRef.current = posts;
+  const commentsRef = useRef<Comment[]>(comments);
+  commentsRef.current = comments;
+  const pagesRef = useRef<FanPage[]>(pages);
+  pagesRef.current = pages;
+  const firebaseUserRef = useRef<FirebaseUser | null>(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+  const isLoggedInRef = useRef<boolean>(isLoggedIn);
+  isLoggedInRef.current = isLoggedIn;
   const notificationsRef = useRef<Notification[]>(notifications);
   notificationsRef.current = notifications;
   const [isCreatePostPageOpen, setIsCreatePostPageOpen] = useState(false);
@@ -443,8 +465,9 @@ export default function App() {
 
   // Blocked users & Report Modal states
   const [blockedUserIds, setBlockedUserIds] = useState<string[]>(() => {
-    const saved = localStorage.getItem("ualbber_blocked_user_ids") || localStorage.getItem("happi_blocked_user_ids");
-    return saved ? JSON.parse(saved) : [];
+    const saved = localStorage.getItem("ualbber_blocked_user_ids");
+    const parsed = safeJsonParse<string[] | null>(saved, null);
+    return Array.isArray(parsed) ? parsed : [];
   });
 
   const [reportModalTarget, setReportModalTarget] = useState<{
@@ -494,10 +517,48 @@ export default function App() {
     }
   }, [user?.blockedUserIds]);
 
-  // Time limit tracking states
-  const [hasNotified10Min, setHasNotified10Min] = useState(false);
-  const [hasNotifiedExhausted, setHasNotifiedExhausted] = useState(false);
+  // Time limit tracking states (persisted per user & cycleStartTime across reloads)
+  const getTimeLimitFlagsKey = (uid: string) => `ualbber_tl_flags_${uid}`;
+  const loadTimeLimitFlags = (uid?: string, cycleStart?: string) => {
+    if (!uid || !cycleStart) return { warned10: false, exhausted: false };
+    const stored = safeJsonParse<{ cycleStartTime?: string; warned10?: boolean; exhausted?: boolean } | null>(
+      localStorage.getItem(getTimeLimitFlagsKey(uid)),
+      null
+    );
+    if (!stored || stored.cycleStartTime !== cycleStart) {
+      return { warned10: false, exhausted: false };
+    }
+    return { warned10: Boolean(stored.warned10), exhausted: Boolean(stored.exhausted) };
+  };
+  const saveTimeLimitFlags = (uid: string, cycleStart: string, flags: { warned10: boolean; exhausted: boolean }) => {
+    try {
+      localStorage.setItem(getTimeLimitFlagsKey(uid), JSON.stringify({ cycleStartTime: cycleStart, ...flags }));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const [hasNotified10Min, setHasNotified10Min] = useState(() =>
+    loadTimeLimitFlags(user?.id, user?.timeLimit?.cycleStartTime).warned10
+  );
+  const [hasNotifiedExhausted, setHasNotifiedExhausted] = useState(() =>
+    loadTimeLimitFlags(user?.id, user?.timeLimit?.cycleStartTime).exhausted
+  );
   const [showExhaustedModal, setShowExhaustedModal] = useState(false);
+
+  // Sync persisted time-limit notification flags when switching accounts or resetting cycle
+  useEffect(() => {
+    if (!isLoggedIn || !user?.id || !user?.timeLimit?.enabled) return;
+    const cycleStart = user.timeLimit.cycleStartTime;
+    const loaded = loadTimeLimitFlags(user.id, cycleStart);
+    setHasNotified10Min(loaded.warned10);
+    setHasNotifiedExhausted(loaded.exhausted);
+    const limit = user.timeLimit.limitMinutes || 30;
+    const used = user.timeLimit.usedMinutes || 0;
+    if (limit - used <= 0) {
+      setShowExhaustedModal(true);
+    }
+  }, [isLoggedIn, user?.id, user?.timeLimit?.enabled, user?.timeLimit?.cycleStartTime]);
 
   // Real-time active usage timer & cycle auto-reset monitor
   useEffect(() => {
@@ -517,15 +578,40 @@ export default function App() {
           : 24 * 60 * 60 * 1000;
 
       const now = Date.now();
-      const startTime = currentUser.timeLimit.cycleStartTime
-        ? new Date(currentUser.timeLimit.cycleStartTime).getTime()
-        : now;
+      const rawLegacy = currentUser.timeLimit as TimeLimitConfig & {
+        usedMinutesToday?: number;
+        lastResetTimestamp?: string;
+      };
+      const rawStartStr = currentUser.timeLimit.cycleStartTime || rawLegacy.lastResetTimestamp;
+      const startTime = rawStartStr ? new Date(rawStartStr).getTime() : NaN;
+
+      // Initialize missing/invalid cycleStartTime immediately so countdown/reset actually progresses
+      if (!rawStartStr || isNaN(startTime)) {
+        const initIso = new Date(now).toISOString();
+        const normalizedLimit: TimeLimitConfig = {
+          enabled: currentUser.timeLimit.enabled,
+          cycle: currentUser.timeLimit.cycle || "1d",
+          limitMinutes: currentUser.timeLimit.limitMinutes || 30,
+          usedMinutes: currentUser.timeLimit.usedMinutes ?? rawLegacy.usedMinutesToday ?? 0,
+          cycleStartTime: initIso,
+        };
+        setUser((prevUser) =>
+          prevUser.timeLimit?.enabled
+            ? { ...prevUser, timeLimit: normalizedLimit }
+            : prevUser
+        );
+        return;
+      }
 
       // Check if cycle expired -> Automatically reset usage!
       if (now - startTime >= cycleDurationMs) {
+        const nextStartIso = new Date(now).toISOString();
         setHasNotified10Min(false);
         setHasNotifiedExhausted(false);
         setShowExhaustedModal(false);
+        if (currentUser.id) {
+          saveTimeLimitFlags(currentUser.id, nextStartIso, { warned10: false, exhausted: false });
+        }
         setUser((prevUser) => {
           if (!prevUser.timeLimit?.enabled) return prevUser;
           return {
@@ -533,7 +619,7 @@ export default function App() {
             timeLimit: {
               ...prevUser.timeLimit,
               usedMinutes: 0,
-              cycleStartTime: new Date(now).toISOString(),
+              cycleStartTime: nextStartIso,
             },
           };
         });
@@ -575,58 +661,77 @@ export default function App() {
     const limit = user.timeLimit.limitMinutes || 30;
     const used = user.timeLimit.usedMinutes || 0;
     const remaining = limit - used;
+    const cycleStart = user.timeLimit.cycleStartTime || "init";
+    const safeCycleKey = cycleStart.replace(/[^a-zA-Z0-9_-]/g, "_");
 
     // Trigger Rule 1: <= 10 mins remaining
     if (remaining <= 10 && remaining > 0 && !hasNotified10Min) {
       setHasNotified10Min(true);
-      const newNotif: Notification = {
-        id: "n_tl_warn_" + Date.now(),
-        userId: user.id,
-        type: "system",
-        title: "健康使用時限提醒",
-        message: `您的使用時間僅剩 ${Math.max(1, remaining)} 分鐘，快達到設定的限制了！進入最後 10 分鐘將自動鎖定時限修改功能。`,
-        createdAt: new Date().toISOString(),
-        read: false,
-      };
-      setNotifications((prev) => [newNotif, ...prev]);
+      saveTimeLimitFlags(user.id, cycleStart, { warned10: true, exhausted: hasNotifiedExhausted });
+      const warnId = `n_tl_warn_${user.id}_${safeCycleKey}`;
+      if (!notificationsRef.current.some((n) => n.id === warnId)) {
+        const newNotif: Notification = {
+          id: warnId,
+          userId: user.id,
+          type: "system",
+          title: "健康使用時限提醒",
+          message: `您的使用時間僅剩 ${Math.max(1, remaining)} 分鐘，快達到設定的限制了！進入最後 10 分鐘將自動鎖定時限修改功能。`,
+          createdAt: new Date().toISOString(),
+          read: false,
+        };
+        void saveNotificationToFirestore(newNotif);
+        setNotifications((prev) => (prev.some((n) => n.id === warnId) ? prev : [newNotif, ...prev]));
+      }
     }
 
     // Trigger Rule 2: <= 0 mins remaining (Exhausted)
     if (remaining <= 0 && !hasNotifiedExhausted) {
       setHasNotifiedExhausted(true);
       setShowExhaustedModal(true);
-      const newNotif: Notification = {
-        id: "n_tl_ex_" + Date.now(),
-        userId: user.id,
-        type: "system",
-        title: "使用時間已達上限",
-        message: `您的本週期健康使用時間（${limit} 分鐘）已經達到上限！請適度休息、保護眼睛靈魂之窗。`,
-        createdAt: new Date().toISOString(),
-        read: false,
-      };
-      setNotifications((prev) => [newNotif, ...prev]);
+      saveTimeLimitFlags(user.id, cycleStart, { warned10: true, exhausted: true });
+      const exId = `n_tl_ex_${user.id}_${safeCycleKey}`;
+      if (!notificationsRef.current.some((n) => n.id === exId)) {
+        const newNotif: Notification = {
+          id: exId,
+          userId: user.id,
+          type: "system",
+          title: "使用時間已達上限",
+          message: `您的本週期健康使用時間（${limit} 分鐘）已經達到上限！請適度休息、保護眼睛靈魂之窗。`,
+          createdAt: new Date().toISOString(),
+          read: false,
+        };
+        void saveNotificationToFirestore(newNotif);
+        setNotifications((prev) => (prev.some((n) => n.id === exId) ? prev : [newNotif, ...prev]));
+      }
     }
-  }, [user.timeLimit, isLoggedIn, hasNotified10Min, hasNotifiedExhausted]);
+  }, [user.timeLimit, user.id, isLoggedIn, hasNotified10Min, hasNotifiedExhausted]);
 
   const handleUpdateTimeLimit = (newConfig: TimeLimitConfig) => {
-    setUser((prev) => {
-      const updated = {
-        ...prev,
-        timeLimit: newConfig,
-      };
-      saveUserToFirestore(updated);
-      return updated;
-    });
+    const normalizedConfig: TimeLimitConfig = {
+      ...newConfig,
+      usedMinutes: newConfig.usedMinutes || 0,
+      cycleStartTime: newConfig.cycleStartTime || new Date().toISOString(),
+    };
+    const updatedUser: User = {
+      ...user,
+      timeLimit: normalizedConfig,
+    };
+    skipNextUserFirestoreSyncRef.current = true;
+    setUser(updatedUser);
+    saveUserToFirestore(updatedUser);
     setHasNotified10Min(false);
     setHasNotifiedExhausted(false);
+    if (user.id && normalizedConfig.cycleStartTime) {
+      saveTimeLimitFlags(user.id, normalizedConfig.cycleStartTime, { warned10: false, exhausted: false });
+    }
 
     const newNotif: Notification = {
       id: "n_tl_upd_" + Date.now(),
       userId: user.id,
       type: "system",
       title: "健康使用時限已更新",
-      message: newConfig.enabled
-        ? `使用時限已更新：週期【${newConfig.cycle === "1h" ? "1小時" : newConfig.cycle === "3h" ? "3小時" : "1天"}】，限制額度為 ${newConfig.limitMinutes} 分鐘。`
+      message: normalizedConfig.enabled
+        ? `使用時限已更新：週期【${normalizedConfig.cycle === "1h" ? "1小時" : normalizedConfig.cycle === "3h" ? "3小時" : "1天"}】，限制額度為 ${normalizedConfig.limitMinutes} 分鐘。`
         : "已關閉健康使用時限設定。",
       createdAt: new Date().toISOString(),
       read: false,
@@ -680,16 +785,21 @@ export default function App() {
 
   const handleResetTimeLimitUsage = () => {
     if (!user.timeLimit) return;
+    const nextCycleStart = new Date().toISOString();
     setUser((prev) => ({
       ...prev,
       timeLimit: {
         ...prev.timeLimit!,
         usedMinutes: 0,
+        cycleStartTime: nextCycleStart,
       },
     }));
     setHasNotified10Min(false);
     setHasNotifiedExhausted(false);
     setShowExhaustedModal(false);
+    if (user.id) {
+      saveTimeLimitFlags(user.id, nextCycleStart, { warned10: false, exhausted: false });
+    }
   };
 
   // Sync to local storage & Cloud Firestore
@@ -923,33 +1033,31 @@ export default function App() {
 
     const unsubComments = subscribeComments((cloudComments) => {
       setComments((prevComments) => {
-        const commentMap = new Map<string, Comment>();
-        // 1. Load local cached comments
-        try {
-          const savedLoc = localStorage.getItem("ualbber_comments") || localStorage.getItem("happi_comments");
-          if (savedLoc) {
-            const parsed: Comment[] = JSON.parse(savedLoc);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((c) => {
-                if (c && c.id) commentMap.set(c.id, c);
-              });
-            }
-          }
-        } catch (e) {
-          console.error("Local comments parse error:", e);
-        }
-
-        // 2. Merge previous state
-        (prevComments || []).forEach((c) => {
-          if (c && c.id) commentMap.set(c.id, c);
-        });
-
-        // 3. Merge cloud snapshot
+        const now = Date.now();
+        // Prune expired pending optimistic local comments (> 15s) or ones already echoed by Firestore
+        const cloudMap = new Map<string, Comment>();
         (cloudComments || []).forEach((c) => {
-          if (c && c.id) commentMap.set(c.id, c);
+          if (c && c.id) {
+            cloudMap.set(c.id, c);
+            pendingLocalCommentIdsRef.current.delete(c.id);
+          }
         });
 
-        const merged = Array.from(commentMap.values()).sort(
+        pendingLocalCommentIdsRef.current.forEach((addedAt, cid) => {
+          if (now - addedAt > 15000) {
+            pendingLocalCommentIdsRef.current.delete(cid);
+          }
+        });
+
+        // Keep only Firestore-authoritative comments plus fresh pending local comments not yet in snapshot
+        const mergedMap = new Map<string, Comment>(cloudMap);
+        (prevComments || []).forEach((c) => {
+          if (c && c.id && !mergedMap.has(c.id) && pendingLocalCommentIdsRef.current.has(c.id)) {
+            mergedMap.set(c.id, c);
+          }
+        });
+
+        const merged = Array.from(mergedMap.values()).sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
         );
         return merged;
@@ -983,19 +1091,13 @@ export default function App() {
         });
       } else {
         // Offline / empty fallback only
-        try {
-          const rawLoc = localStorage.getItem("ualbber_registered_users") || localStorage.getItem("happi_registered_users");
-          if (rawLoc) {
-            const parsed = JSON.parse(rawLoc);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((u) => {
-                if (!u || !u.id) return;
-                uniqueUserMap.set(u.id, u);
-              });
-            }
-          }
-        } catch (e) {
-          console.error("Local user parsing error:", e);
+        const rawLoc = localStorage.getItem("ualbber_registered_users");
+        const parsed = safeJsonParse<User[]>(rawLoc, []);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((u) => {
+            if (!u || !u.id) return;
+            uniqueUserMap.set(u.id, u);
+          });
         }
       }
 
@@ -1018,9 +1120,10 @@ export default function App() {
         }
       }
 
-      // Sync active user profile from cloud if changed (safely using functional state to prevent stale closure)
+      // Sync active user profile from cloud if changed (side effects scheduled cleanly outside updater)
       let pendingSelfHealedUser: User | null = null;
       let pendingCachedUser: User | null = null;
+      let shouldForceLogout = false;
 
       setUser((prev) => {
         if (!prev || !prev.id || !cloudUsers || cloudUsers.length === 0) {
@@ -1040,16 +1143,7 @@ export default function App() {
         // Detect remote device kick / session revocation
         if (!prev.isGuest && isCurrentSessionRevoked(matchedCloudUser) && !isHandlingForcedLogoutRef.current) {
           isHandlingForcedLogoutRef.current = true;
-          rotateCurrentSessionId();
-          setTimeout(() => {
-            signOut(auth).catch(() => {});
-            localStorage.removeItem("ualbber_user");
-            setUser({ ...INITIAL_USER, hasCompletedBirthDatePrompt: true });
-            setActiveTab("home");
-            setIsLoggedIn(false);
-            showToast("此裝置的登入工作階段已從其他裝置被遠端登出，請重新登入。", "warning", 6000);
-            isHandlingForcedLogoutRef.current = false;
-          }, 50);
+          shouldForceLogout = true;
           return prev;
         }
 
@@ -1074,13 +1168,29 @@ export default function App() {
           );
         };
 
+        const nowMs = Date.now();
+        recentlyRemovedFriendIdsRef.current.forEach((ts, fid) => {
+          if (nowMs - ts > 30000) {
+            recentlyRemovedFriendIdsRef.current.delete(fid);
+          }
+        });
+
         const friendsInOtherUsers = cloudUsers
-          .filter((u) => u && u.id !== prev.id && u.friends?.includes(prev.id))
+          .filter(
+            (u) =>
+              u &&
+              u.id !== prev.id &&
+              !recentlyRemovedFriendIdsRef.current.has(u.id) &&
+              u.friends?.includes(prev.id)
+          )
           .map((u) => u.id);
 
+        const cloudFriendsFiltered = (matchedCloudUser.friends || []).filter(
+          (fid) => !recentlyRemovedFriendIdsRef.current.has(fid)
+        );
         const mergedFriends = Array.from(
           new Set([
-            ...(matchedCloudUser.friends || []),
+            ...cloudFriendsFiltered,
             ...friendsInOtherUsers,
           ])
         ).filter(isValidFriendId);
@@ -1180,10 +1290,20 @@ export default function App() {
         return prev;
       });
 
+      if (shouldForceLogout) {
+        rotateCurrentSessionId();
+        window.setTimeout(() => {
+          signOut(auth).catch(() => {});
+          resetSessionClientState();
+          showToast("此裝置的登入工作階段已從其他裝置被遠端登出，請重新登入。", "warning", 6000);
+          isHandlingForcedLogoutRef.current = false;
+        }, 50);
+        return;
+      }
+
       if (pendingCachedUser) {
         try {
           localStorage.setItem("ualbber_user", JSON.stringify(pendingCachedUser));
-          localStorage.setItem("happi_user", JSON.stringify(pendingCachedUser));
         } catch {
           // ignore storage errors
         }
@@ -1309,28 +1429,39 @@ export default function App() {
     setIsActionLoading(true);
     setActionLoadingText("正在儲存個人健康年齡與時限設定...");
 
-    setUser((prev) => {
-      const newTimeLimit = timeLimitMinutes
-        ? {
-            enabled: true,
-            limitMinutes: timeLimitMinutes,
-            cycle: prev.timeLimit?.cycle || "1d",
-            usedMinutesToday: prev.timeLimit?.usedMinutesToday || 0,
-            lastResetTimestamp: prev.timeLimit?.lastResetTimestamp || new Date().toISOString(),
-          }
-        : prev.timeLimit;
+    const prev = userRef.current;
+    const prevLegacy = prev.timeLimit as (TimeLimitConfig & {
+      usedMinutesToday?: number;
+      lastResetTimestamp?: string;
+    }) | undefined;
+    const newTimeLimit: TimeLimitConfig | undefined = timeLimitMinutes
+      ? {
+          enabled: true,
+          limitMinutes: timeLimitMinutes,
+          cycle: prev.timeLimit?.cycle || "1d",
+          usedMinutes: prev.timeLimit?.usedMinutes ?? prevLegacy?.usedMinutesToday ?? 0,
+          cycleStartTime:
+            prev.timeLimit?.cycleStartTime ||
+            prevLegacy?.lastResetTimestamp ||
+            new Date().toISOString(),
+        }
+      : prev.timeLimit;
 
-      const updatedUser = {
-        ...prev,
-        birthDate,
-        hasCompletedBirthDatePrompt: true,
-        timeLimit: newTimeLimit,
-      };
+    const updatedUser: User = {
+      ...prev,
+      birthDate,
+      hasCompletedBirthDatePrompt: true,
+      timeLimit: newTimeLimit,
+    };
 
-      saveUserToFirestore(updatedUser);
+    skipNextUserFirestoreSyncRef.current = true;
+    setUser(updatedUser);
+    try {
       localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
-      return updatedUser;
-    });
+    } catch {
+      // ignore storage errors
+    }
+    void saveUserToFirestore(updatedUser);
 
     setTimeout(() => {
       setIsActionLoading(false);
@@ -1343,6 +1474,77 @@ export default function App() {
       ...prev,
       bio: newBio,
     }));
+  };
+
+  const resetSessionClientState = () => {
+    if (personalizationSyncTimerRef.current) {
+      clearTimeout(personalizationSyncTimerRef.current);
+      personalizationSyncTimerRef.current = null;
+    }
+    registeredSessionSyncRef.current = null;
+    pendingLocalCommentIdsRef.current.clear();
+    recentlyRemovedFriendIdsRef.current.clear();
+    processedEndedPollIdsRef.current.clear();
+
+    const keysToClear = [
+      "ualbber_user",
+      "ualbber_is_logged_in",
+      "ualbber_posts",
+      "ualbber_comments",
+      "ualbber_notifications",
+      "ualbber_pages",
+      "ualbber_blocked_user_ids",
+      "ualbber_registered_users",
+      "ualbber_last_personalization_uid",
+      "happi_user",
+      "happi_is_logged_in",
+      "happi_posts",
+      "happi_comments",
+      "happi_notifications",
+      "happi_pages",
+      "happi_blocked_user_ids",
+      "happi_registered_users",
+    ];
+    for (const k of keysToClear) {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    setPendingLoginVerification(null);
+    setIncomingDeviceRequests([]);
+    setUser({ ...INITIAL_USER, hasCompletedBirthDatePrompt: true });
+    setPosts(INITIAL_POSTS);
+    setComments(INITIAL_COMMENTS);
+    setNotifications(INITIAL_NOTIFICATIONS);
+    setAllUsers([UALBBER_AI_USER]);
+    setFeedbacks([]);
+    setPages([]);
+    setPostDrafts([]);
+    setPlanApplications([]);
+    setBlockedUserIds([]);
+    setPersonalization(createDefaultPersonalization(true));
+    setViewingProfileUserId(null);
+    setActivePageDetailId(null);
+    setEditingPost(null);
+    setEditingDraft(null);
+    setQuotedPostForCreate(null);
+    setIsCreatePostPageOpen(false);
+    setIsChatOpen(false);
+    setIsStudioOpen(false);
+    setReportModalTarget(null);
+    setSelectedHashtagFilter(null);
+    setFocusedPostId(null);
+    setActiveTab("home");
+    setIsLoggedIn(false);
+    setHasLoadedTermsConfig(false);
+    setHasLoadedCloudUsers(false);
+    setIsBirthDateModalOpen(false);
+    setShowExhaustedModal(false);
+    setHasNotified10Min(false);
+    setHasNotifiedExhausted(false);
   };
 
   const handleLogout = () => {
@@ -1365,26 +1567,8 @@ export default function App() {
         ]);
       }
       rotateCurrentSessionId();
-      registeredSessionSyncRef.current = null;
-      setPendingLoginVerification(null);
-      setIncomingDeviceRequests([]);
       signOut(auth).catch(() => {});
-      localStorage.removeItem("ualbber_user");
-      localStorage.removeItem("ualbber_posts");
-      localStorage.removeItem("ualbber_comments");
-      localStorage.removeItem("ualbber_notifications");
-      setUser({ ...INITIAL_USER, hasCompletedBirthDatePrompt: true });
-      setPosts(INITIAL_POSTS);
-      setComments(INITIAL_COMMENTS);
-      setNotifications(INITIAL_NOTIFICATIONS);
-      setActiveTab("home");
-      setIsLoggedIn(false);
-      setHasLoadedTermsConfig(false);
-      setHasLoadedCloudUsers(false);
-      setIsBirthDateModalOpen(false);
-      setShowExhaustedModal(false);
-      setHasNotified10Min(false);
-      setHasNotifiedExhausted(false);
+      resetSessionClientState();
     });
     // 1. 先跳出告別影片 Modal
     setIsLogoutGoodbyeModalOpen(true);
@@ -1403,13 +1587,7 @@ export default function App() {
         : "other";
     const session = buildCurrentSecuritySession(loginMethod);
     const knownDevices = Array.isArray(targetUser.knownDeviceIds) ? targetUser.knownDeviceIds : [];
-    const rawExistingSessions = Array.isArray(targetUser.securitySessions)
-      ? targetUser.securitySessions
-      : [];
-    const matchesExistingIpDevice =
-      Boolean(session.ip) &&
-      rawExistingSessions.some((s) => s.ip === session.ip && s.os === session.os);
-    const isUnseenDevice = !knownDevices.includes(deviceId) && !matchesExistingIpDevice;
+    const isUnseenDevice = !knownDevices.includes(deviceId);
 
     if (
       sendAlertIfNew &&
@@ -1433,7 +1611,10 @@ export default function App() {
       ).catch((err) => console.warn("Login alert email warning:", err));
     }
 
-    // Replace any prior session from the same device (by deviceId or IP + OS) to avoid duplicates
+    // Replace any prior session from the same device (by sessionId or deviceId) to avoid duplicates
+    const rawExistingSessions = Array.isArray(targetUser.securitySessions)
+      ? targetUser.securitySessions
+      : [];
     const existingSessions = deduplicateSecuritySessions(
       rawExistingSessions.filter((s) => !isSameDeviceSession(s, session))
     );
@@ -1521,6 +1702,7 @@ export default function App() {
         ...(nextTrusted ? { trustedDevices: nextTrusted } : {}),
       };
       localStorage.setItem("ualbber_user", JSON.stringify(updated));
+      skipNextUserFirestoreSyncRef.current = true;
       setUser(updated);
       void saveUserToFirestore(updated);
     })();
@@ -1532,6 +1714,7 @@ export default function App() {
 
   const handleUpdateLoginAlert = async (enabled: boolean) => {
     const updatedUser: User = { ...user, loginAlertEnabled: enabled };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
@@ -1547,6 +1730,7 @@ export default function App() {
       securitySessions: nextSessions,
       revokedSessionIds: nextRevoked,
     };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
@@ -1572,6 +1756,7 @@ export default function App() {
       securitySessions: keptSessions.length > 0 ? keptSessions : [buildCurrentSecuritySession(method)],
       sessionRevokedBefore: new Date().toISOString(),
     };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
@@ -1588,10 +1773,10 @@ export default function App() {
 
   const handleUpdateUserSecurity = async (patch: Partial<User>) => {
     const updatedUser: User = { ...user, ...patch };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
-    localStorage.setItem("happi_user", JSON.stringify(updatedUser));
     await saveUserToFirestore(updatedUser);
   };
 
@@ -1626,6 +1811,9 @@ export default function App() {
       currentDeviceId,
       (requests) => {
         setIncomingDeviceRequests(requests);
+      },
+      (err) => {
+        console.warn("Incoming device approvals listener error:", err);
       }
     );
 
@@ -1820,11 +2008,11 @@ export default function App() {
         acceptedTermsVersion: termsConfig.version,
         acceptedTermsAt: new Date().toISOString(),
       };
+      skipNextUserFirestoreSyncRef.current = true;
       setUser(updatedUser);
       setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
       try {
         localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
-        localStorage.setItem("happi_user", JSON.stringify(updatedUser));
       } catch {
         // ignore storage errors
       }
@@ -1872,6 +2060,7 @@ export default function App() {
     } else {
       delete updatedUser.plusCanceledAt;
     }
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) =>
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
@@ -2046,6 +2235,7 @@ export default function App() {
       showToast("已置頂於個人主頁！", "success");
     }
     const updatedUser: User = { ...currentRealUser, pinnedPostIds: nextPinned };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) =>
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
@@ -2056,6 +2246,7 @@ export default function App() {
 
   const handleSaveCreatorSettings = async (updates: Partial<User>) => {
     const updatedUser: User = { ...currentRealUser, ...updates };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) =>
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
@@ -2073,6 +2264,7 @@ export default function App() {
     if (autoRenew) {
       delete updatedUser.plusCanceledAt;
     }
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
@@ -2254,13 +2446,15 @@ export default function App() {
       });
       setNotifications((prev) => prev.filter((n) => n.userId !== user.id));
 
-      const savedUsers = localStorage.getItem("ualbber_registered_users") || localStorage.getItem("happi_registered_users");
+      const savedUsers = localStorage.getItem("ualbber_registered_users");
       if (savedUsers) {
-        const usersList = JSON.parse(savedUsers);
-        const filtered = usersList.filter(
-          (u: any) => u.id !== user.id && u.username !== user.username && u.email !== user.email
-        );
-        localStorage.setItem("ualbber_registered_users", JSON.stringify(filtered));
+        const usersList = safeJsonParse<any[]>(savedUsers, []);
+        if (Array.isArray(usersList)) {
+          const filtered = usersList.filter(
+            (u: any) => u && u.id !== user.id && u.username !== user.username && u.email !== user.email
+          );
+          localStorage.setItem("ualbber_registered_users", JSON.stringify(filtered));
+        }
       }
     } catch (e) {
       console.error("Delete account error:", e);
@@ -2358,133 +2552,120 @@ export default function App() {
   const handleToggleLike = (postId: string, reactionType?: ReactionType) => {
     if (!user || !user.id) return;
     const existingPost = posts.find((p) => p.id === postId);
-    if (existingPost) {
-      const currentReactions: Record<string, ReactionType> = existingPost.reactions || {};
-      const currentLikesList = Array.isArray(existingPost.likedUserIds) ? existingPost.likedUserIds : [];
-      const userExistingReaction =
-        currentReactions[user.id] || (currentLikesList.includes(user.id) ? "like" : undefined);
-      const isRemoving = reactionType
-        ? userExistingReaction === reactionType
-        : Boolean(userExistingReaction);
-      recordExplicitPostSignal(existingPost, isRemoving ? "unlike" : "like");
+    if (!existingPost) return;
+
+    const currentReactions: Record<string, ReactionType> = { ...(existingPost.reactions || {}) };
+    const currentLikesList = Array.isArray(existingPost.likedUserIds)
+      ? Array.from(new Set<string>(existingPost.likedUserIds))
+      : [];
+    const userExistingReaction =
+      currentReactions[user.id] ||
+      (currentLikesList.includes(user.id) ? "like" : undefined);
+    const hasAnyReaction = Boolean(userExistingReaction);
+    const isRemoving = reactionType
+      ? userExistingReaction === reactionType
+      : hasAnyReaction;
+    recordExplicitPostSignal(existingPost, isRemoving ? "unlike" : "like");
+
+    let newLikedUserIds: string[];
+    const newReactions: Record<string, ReactionType> = { ...currentReactions };
+
+    if (reactionType) {
+      if (userExistingReaction === reactionType) {
+        newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
+        delete newReactions[user.id];
+      } else {
+        newLikedUserIds = currentLikesList.includes(user.id)
+          ? currentLikesList
+          : [...currentLikesList, user.id];
+        newReactions[user.id] = reactionType;
+      }
+    } else {
+      if (hasAnyReaction) {
+        newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
+        delete newReactions[user.id];
+      } else {
+        newLikedUserIds = [...currentLikesList, user.id];
+        newReactions[user.id] = "like";
+      }
     }
 
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id === postId) {
-          const currentReactions: Record<string, ReactionType> = { ...(p.reactions || {}) };
-          const currentLikesList = Array.isArray(p.likedUserIds)
-            ? Array.from(new Set<string>(p.likedUserIds))
-            : [];
-          const userExistingReaction =
-            currentReactions[user.id] ||
-            (currentLikesList.includes(user.id) ? "like" : undefined);
-          const hasAnyReaction = Boolean(userExistingReaction);
+    const newLikesCount = newLikedUserIds.length;
+    const updatedPost: Post = {
+      ...existingPost,
+      likedUserIds: newLikedUserIds,
+      likedByMe: newLikedUserIds.includes(user.id),
+      likes: newLikesCount,
+      reactions: newReactions,
+      userReaction: newReactions[user.id],
+    };
 
-          let newLikedUserIds: string[];
-          const newReactions: Record<string, ReactionType> = { ...currentReactions };
-
-          if (reactionType) {
-            if (userExistingReaction === reactionType) {
-              newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
-              delete newReactions[user.id];
-            } else {
-              newLikedUserIds = currentLikesList.includes(user.id)
-                ? currentLikesList
-                : [...currentLikesList, user.id];
-              newReactions[user.id] = reactionType;
-            }
-          } else {
-            if (hasAnyReaction) {
-              newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
-              delete newReactions[user.id];
-            } else {
-              newLikedUserIds = [...currentLikesList, user.id];
-              newReactions[user.id] = "like";
-            }
-          }
-
-          const newLikesCount = newLikedUserIds.length;
-
-          const updatedPost: Post = {
-            ...p,
-            likedUserIds: newLikedUserIds,
-            likedByMe: newLikedUserIds.includes(user.id),
-            likes: newLikesCount,
-            reactions: newReactions,
-            userReaction: newReactions[user.id],
-          };
-          updatePostReactionsInFirestore(updatedPost, newLikesCount, newLikedUserIds, newReactions);
-          return updatedPost;
-        }
-        return p;
-      })
-    );
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
+    void updatePostReactionsInFirestore(updatedPost, newLikesCount, newLikedUserIds, newReactions);
   };
 
   // Comment Reaction Toggle
   const handleToggleCommentReaction = (commentId: string, reactionType?: ReactionType) => {
     if (!user || !user.id) return;
-    setComments((prev) =>
-      prev.map((c) => {
-        if (c.id === commentId) {
-          const currentReactions: Record<string, ReactionType> = { ...(c.reactions || {}) };
-          const currentLikesList = Array.isArray(c.likedUserIds)
-            ? Array.from(new Set<string>(c.likedUserIds))
-            : [];
-          const userExistingReaction =
-            currentReactions[user.id] ||
-            (currentLikesList.includes(user.id) ? "like" : undefined);
-          const hasAnyReaction = Boolean(userExistingReaction);
+    const existingComment = comments.find((c) => c.id === commentId);
+    if (!existingComment) return;
 
-          let newLikedUserIds: string[];
-          const newReactions: Record<string, ReactionType> = { ...currentReactions };
+    const currentReactions: Record<string, ReactionType> = { ...(existingComment.reactions || {}) };
+    const currentLikesList = Array.isArray(existingComment.likedUserIds)
+      ? Array.from(new Set<string>(existingComment.likedUserIds))
+      : [];
+    const userExistingReaction =
+      currentReactions[user.id] ||
+      (currentLikesList.includes(user.id) ? "like" : undefined);
+    const hasAnyReaction = Boolean(userExistingReaction);
 
-          if (reactionType) {
-            if (userExistingReaction === reactionType) {
-              newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
-              delete newReactions[user.id];
-            } else {
-              newLikedUserIds = currentLikesList.includes(user.id)
-                ? currentLikesList
-                : [...currentLikesList, user.id];
-              newReactions[user.id] = reactionType;
-            }
-          } else {
-            if (hasAnyReaction) {
-              newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
-              delete newReactions[user.id];
-            } else {
-              newLikedUserIds = [...currentLikesList, user.id];
-              newReactions[user.id] = "like";
-            }
-          }
+    let newLikedUserIds: string[];
+    const newReactions: Record<string, ReactionType> = { ...currentReactions };
 
-          const newLikesCount = newLikedUserIds.length;
-          const updatedComment: Comment = {
-            ...c,
-            likedUserIds: newLikedUserIds,
-            likes: newLikesCount,
-            reactions: newReactions,
-          };
-          updateCommentReactionsInFirestore(updatedComment, newLikesCount, newLikedUserIds, newReactions);
-          return updatedComment;
-        }
-        return c;
-      })
-    );
+    if (reactionType) {
+      if (userExistingReaction === reactionType) {
+        newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
+        delete newReactions[user.id];
+      } else {
+        newLikedUserIds = currentLikesList.includes(user.id)
+          ? currentLikesList
+          : [...currentLikesList, user.id];
+        newReactions[user.id] = reactionType;
+      }
+    } else {
+      if (hasAnyReaction) {
+        newLikedUserIds = currentLikesList.filter((id) => id !== user.id);
+        delete newReactions[user.id];
+      } else {
+        newLikedUserIds = [...currentLikesList, user.id];
+        newReactions[user.id] = "like";
+      }
+    }
+
+    const newLikesCount = newLikedUserIds.length;
+    const updatedComment: Comment = {
+      ...existingComment,
+      likedUserIds: newLikedUserIds,
+      likes: newLikesCount,
+      reactions: newReactions,
+    };
+
+    setComments((prev) => prev.map((c) => (c.id === commentId ? updatedComment : c)));
+    void updateCommentReactionsInFirestore(updatedComment, newLikesCount, newLikedUserIds, newReactions);
   };
 
   // Save / Bookmark Toggle
   const handleToggleSave = (postId: string) => {
     if (!user || !user.id) return;
     const existingPost = posts.find((p) => p.id === postId);
-    const currentExistingSaves = existingPost && Array.isArray(existingPost.savedUserIds)
+    if (!existingPost) return;
+
+    const currentExistingSaves = Array.isArray(existingPost.savedUserIds)
       ? existingPost.savedUserIds
       : [];
     const wasSaved = currentExistingSaves.includes(user.id);
 
-    if (existingPost && !wasSaved) {
+    if (!wasSaved) {
       recordExplicitPostSignal(existingPost, "save");
     }
 
@@ -2496,40 +2677,33 @@ export default function App() {
       persistSavedFolders(cleanedFolders);
     }
 
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id === postId) {
-          const currentSavesList = Array.isArray(p.savedUserIds)
-            ? p.savedUserIds
-            : [];
-          const isCurrentlySaved = currentSavesList.includes(user.id);
-          const newSavedUserIds = isCurrentlySaved
-            ? currentSavesList.filter((id) => id !== user.id)
-            : [...currentSavesList, user.id];
+    const newSavedUserIds = wasSaved
+      ? currentExistingSaves.filter((id) => id !== user.id)
+      : [...currentExistingSaves, user.id];
 
-          const updatedPost: Post = {
-            ...p,
-            savedUserIds: newSavedUserIds,
-            savedByMe: newSavedUserIds.includes(user.id),
-          };
-          savePostToFirestore(updatedPost);
-          return updatedPost;
-        }
-        return p;
-      })
-    );
+    const updatedPost: Post = {
+      ...existingPost,
+      savedUserIds: newSavedUserIds,
+      savedByMe: newSavedUserIds.includes(user.id),
+    };
+
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
+    void savePostToFirestore(updatedPost);
   };
 
   // Saved Post Folders Management
   const persistSavedFolders = (nextFolders: SavedFolder[]) => {
-    setUser((prev) => {
-      const updated: User = { ...prev, savedFolders: nextFolders };
+    const updated: User = { ...userRef.current, savedFolders: nextFolders };
+    skipNextUserFirestoreSyncRef.current = true;
+    setUser(updated);
+    try {
       localStorage.setItem("ualbber_user", JSON.stringify(updated));
-      saveUserToFirestore(updated);
-      return updated;
-    });
+    } catch {
+      // ignore storage errors
+    }
+    void saveUserToFirestore(updated);
     setAllUsers((prev) =>
-      prev.map((u) => (u.id === user.id ? { ...u, savedFolders: nextFolders } : u))
+      prev.map((u) => (u.id === updated.id ? { ...u, savedFolders: nextFolders } : u))
     );
   };
 
@@ -2585,26 +2759,31 @@ export default function App() {
 
   // Block / Unblock User
   const handleToggleBlockUser = (targetUserId: string) => {
-    setBlockedUserIds((prev) => {
-      const isBlocked = prev.includes(targetUserId);
-      const nextBlocked = isBlocked
-        ? prev.filter((id) => id !== targetUserId)
-        : [...prev, targetUserId];
+    const isBlocked = blockedUserIds.includes(targetUserId);
+    const nextBlocked = isBlocked
+      ? blockedUserIds.filter((id) => id !== targetUserId)
+      : [...blockedUserIds, targetUserId];
+    setBlockedUserIds(nextBlocked);
 
-      if (user && user.id) {
-        const updatedUser = { ...user, blockedUserIds: nextBlocked };
-        setUser(updatedUser);
+    const current = userRef.current;
+    if (current && current.id) {
+      const updatedUser: User = { ...current, blockedUserIds: nextBlocked };
+      skipNextUserFirestoreSyncRef.current = true;
+      setUser(updatedUser);
+      try {
         localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
-        saveUserToFirestore(updatedUser);
+      } catch {
+        // ignore storage errors
       }
-      return nextBlocked;
-    });
+      void saveUserToFirestore(updatedUser);
+    }
   };
 
   // Submit Report & AI Moderation Review
   const handleSubmitReport = async (reportData: {
     targetUserId: string;
     targetUserName: string;
+    reportedPostId?: string;
     reportedContent?: string;
     reportedImageUrl?: string;
     category: string;
@@ -2652,8 +2831,13 @@ export default function App() {
         }),
       });
 
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || `檢舉審查請求失敗 (${res.status})`);
+      }
+
       const resData = await res.json();
-      const isViolation = resData.isViolation;
+      const isViolation = Boolean(resData.isViolation);
       const penaltyType = resData.penaltyType || "none";
       const penaltyDays = resData.penaltyDays || 0;
       const reason = resData.reason || "安全審查完成";
@@ -2674,7 +2858,7 @@ export default function App() {
         detailReason: reportData.detailReason,
         reportedContent: reportData.reportedContent,
         reportedImageUrl: reportData.reportedImageUrl,
-        isViolation: Boolean(isViolation),
+        isViolation,
         suggestedPenaltyType: penaltyType,
         suggestedPenaltyDays: penaltyDays,
         aiReason: reason,
@@ -2683,26 +2867,23 @@ export default function App() {
         createdAt: new Date().toISOString(),
       });
 
-      // If caller is admin and violation is confirmed, admin may immediately enforce post moderation & account penalty
-      if (isCallerAdmin && isViolation && reportData.reportedContent) {
-        setPosts((prevPosts) =>
-          prevPosts.map((p) => {
-            if (p.authorId === reportData.targetUserId && p.content === reportData.reportedContent) {
-              const updatedPost: Post = {
-                ...p,
-                moderation: {
-                  ...p.moderation,
-                  status: penaltyType === "ban" ? "blocked" : "restricted",
-                  reason: `經檢舉 AI 嚴格審查：${reason}`,
-                  stage: stage,
-                },
-              };
-              savePostToFirestore(updatedPost);
-              return updatedPost;
-            }
-            return p;
-          })
-        );
+      // If caller is admin and violation is confirmed, enforce moderation strictly on targetPostId
+      const targetPostId = reportData.reportedPostId || reportModalTarget?.post?.id;
+      if (isCallerAdmin && isViolation && targetPostId) {
+        const targetPost = posts.find((p) => p.id === targetPostId);
+        if (targetPost) {
+          const updatedPost: Post = {
+            ...targetPost,
+            moderation: {
+              ...targetPost.moderation,
+              status: penaltyType === "ban" ? "blocked" : "restricted",
+              reason: `經檢舉 AI 嚴格審查：${reason}`,
+              stage,
+            },
+          };
+          setPosts((prevPosts) => prevPosts.map((p) => (p.id === targetPostId ? updatedPost : p)));
+          void savePostToFirestore(updatedPost);
+        }
       }
 
       // 1. Send report result notification to reporter
@@ -2797,58 +2978,56 @@ export default function App() {
         const isMute = penaltyType === "mute" || penaltyType === "ban";
 
         // Update target user in allUsers & Firestore (admin write)
-        setAllUsers((prev) =>
-          prev.map((u) => {
-            if (u.id === reportData.targetUserId) {
-              const newHistory = [
-                ...(u.blockHistory || []),
-                {
-                  date: new Date().toISOString(),
-                  reason,
-                  action: `${penaltyType} (${penaltyDays}天)`,
-                },
-              ];
-              const updated: User = {
-                ...u,
-                isMuted: isMute,
-                muteReason: isMute ? reason : u.muteReason,
-                mutedUntil: isMute ? expiresAt : u.mutedUntil,
-                isBanned: isBan,
-                banReason: isBan ? reason : u.banReason,
-                bannedUntil: isBan ? expiresAt : u.bannedUntil,
-                blockHistory: newHistory,
-              };
-              saveUserToFirestore(updated, true);
-              return updated;
-            }
-            return u;
-          })
-        );
+        const targetToUpdate = allUsers.find((u) => u.id === reportData.targetUserId);
+        if (targetToUpdate) {
+          const newHistory = [
+            ...(targetToUpdate.blockHistory || []),
+            {
+              date: new Date().toISOString(),
+              reason,
+              action: `${penaltyType} (${penaltyDays}天)`,
+            },
+          ];
+          const updatedTargetUser: User = {
+            ...targetToUpdate,
+            isMuted: isMute,
+            muteReason: isMute ? reason : targetToUpdate.muteReason,
+            mutedUntil: isMute ? expiresAt : targetToUpdate.mutedUntil,
+            isBanned: isBan,
+            banReason: isBan ? reason : targetToUpdate.banReason,
+            bannedUntil: isBan ? expiresAt : targetToUpdate.bannedUntil,
+            blockHistory: newHistory,
+          };
+          setAllUsers((prev) =>
+            prev.map((u) => (u.id === reportData.targetUserId ? updatedTargetUser : u))
+          );
+          void saveUserToFirestore(updatedTargetUser, true);
+        }
 
         // If current logged in admin user was the reported target
         if (reportData.targetUserId === user.id) {
-          setUser((prev) => {
-            const newHistory = [
-              ...(prev.blockHistory || []),
-              {
-                date: new Date().toISOString(),
-                reason,
-                action: `${penaltyType} (${penaltyDays}天)`,
-              },
-            ];
-            const updated: User = {
-              ...prev,
-              isMuted: isMute,
-              muteReason: isMute ? reason : prev.muteReason,
-              mutedUntil: isMute ? expiresAt : prev.mutedUntil,
-              isBanned: isBan,
-              banReason: isBan ? reason : prev.banReason,
-              bannedUntil: isBan ? expiresAt : prev.bannedUntil,
-              blockHistory: newHistory,
-            };
-            saveUserToFirestore(updated, true);
-            return updated;
-          });
+          const prevSelf = userRef.current;
+          const newHistory = [
+            ...(prevSelf.blockHistory || []),
+            {
+              date: new Date().toISOString(),
+              reason,
+              action: `${penaltyType} (${penaltyDays}天)`,
+            },
+          ];
+          const updatedSelf: User = {
+            ...prevSelf,
+            isMuted: isMute,
+            muteReason: isMute ? reason : prevSelf.muteReason,
+            mutedUntil: isMute ? expiresAt : prevSelf.mutedUntil,
+            isBanned: isBan,
+            banReason: isBan ? reason : prevSelf.banReason,
+            bannedUntil: isBan ? expiresAt : prevSelf.bannedUntil,
+            blockHistory: newHistory,
+          };
+          skipNextUserFirestoreSyncRef.current = true;
+          setUser(updatedSelf);
+          void saveUserToFirestore(updatedSelf, true);
         }
       }
     } catch (err) {
@@ -2917,62 +3096,66 @@ export default function App() {
     }
 
     if (action === "approve") {
-      setAllUsers((prev) =>
-        prev.map((u) => {
-          if (u.id === targetUserId) {
-            const updated = {
-              ...u,
-              isMuted: false,
-              isBanned: false,
-              banReason: undefined,
-              muteReason: undefined,
-              bannedUntil: undefined,
-              mutedUntil: undefined,
-              unbanAppeal: u.unbanAppeal ? { ...u.unbanAppeal, status: "approved" as const, reviewNote: "管理員已核准復權" } : undefined,
-            };
-            saveUserToFirestore(updated, true);
-            return updated;
-          }
-          return u;
-        })
-      );
+      const targetUserObj = allUsers.find((u) => u.id === targetUserId);
+      if (targetUserObj) {
+        const updatedTarget: User = {
+          ...targetUserObj,
+          isMuted: false,
+          isBanned: false,
+          banReason: undefined,
+          muteReason: undefined,
+          bannedUntil: undefined,
+          mutedUntil: undefined,
+          unbanAppeal: targetUserObj.unbanAppeal
+            ? { ...targetUserObj.unbanAppeal, status: "approved" as const, reviewNote: "管理員已核准復權" }
+            : undefined,
+        };
+        setAllUsers((prev) => prev.map((u) => (u.id === targetUserId ? updatedTarget : u)));
+        void saveUserToFirestore(updatedTarget, true);
+      }
 
       if (user.id === targetUserId) {
-        setUser((prev) => {
-          const updated = {
-            ...prev,
-            isMuted: false,
-            isBanned: false,
-            banReason: undefined,
-            muteReason: undefined,
-            bannedUntil: undefined,
-            mutedUntil: undefined,
-            unbanAppeal: prev.unbanAppeal ? { ...prev.unbanAppeal, status: "approved" as const, reviewNote: "管理員已核准復權" } : undefined,
-          };
-          localStorage.setItem("ualbber_user", JSON.stringify(updated));
-          saveUserToFirestore(updated);
-          return updated;
-        });
+        const prevSelf = userRef.current;
+        const updatedSelf: User = {
+          ...prevSelf,
+          isMuted: false,
+          isBanned: false,
+          banReason: undefined,
+          muteReason: undefined,
+          bannedUntil: undefined,
+          mutedUntil: undefined,
+          unbanAppeal: prevSelf.unbanAppeal
+            ? { ...prevSelf.unbanAppeal, status: "approved" as const, reviewNote: "管理員已核准復權" }
+            : undefined,
+        };
+        skipNextUserFirestoreSyncRef.current = true;
+        setUser(updatedSelf);
+        localStorage.setItem("ualbber_user", JSON.stringify(updatedSelf));
+        void saveUserToFirestore(updatedSelf, true);
       }
 
       // 自動恢復該使用者所有被封鎖或受限的貼文為 approved
-      setPosts((prevPosts) =>
-        prevPosts.map((p) => {
-          if (p.authorId === targetUserId && (p.moderation?.status === "blocked" || p.moderation?.status === "restricted")) {
-            const restoredPost: Post = {
-              ...p,
-              moderation: {
-                ...p.moderation,
-                status: "approved",
-                reason: "帳號復權審核通過，貼文已自動恢復正常公開顯示",
-              },
-            };
-            savePostToFirestore(restoredPost);
-            return restoredPost;
-          }
-          return p;
-        })
+      const postsToRestore = posts.filter(
+        (p) =>
+          p.authorId === targetUserId &&
+          (p.moderation?.status === "blocked" || p.moderation?.status === "restricted")
       );
+      if (postsToRestore.length > 0) {
+        const restoredMap = new Map<string, Post>();
+        postsToRestore.forEach((p) => {
+          const restored: Post = {
+            ...p,
+            moderation: {
+              ...p.moderation,
+              status: "approved",
+              reason: "帳號復權審核通過，貼文已自動恢復正常公開顯示",
+            },
+          };
+          restoredMap.set(p.id, restored);
+          void savePostToFirestore(restored);
+        });
+        setPosts((prevPosts) => prevPosts.map((p) => restoredMap.get(p.id) || p));
+      }
 
       const resNotif: Notification = {
         id: "n_res_" + Date.now(),
@@ -3056,23 +3239,27 @@ export default function App() {
       }
     } else if (!updatedUser.isBanned && prevUserObj && prevUserObj.isBanned) {
       // 當使用者從已封鎖解封時，同步恢復該使用者所有貼文為 approved
-      setPosts((prevPosts) =>
-        prevPosts.map((p) => {
-          if (p.authorId === updatedUser.id && (p.moderation?.status === "blocked" || p.moderation?.status === "restricted")) {
-            const restoredPost: Post = {
-              ...p,
-              moderation: {
-                ...p.moderation,
-                status: "approved",
-                reason: "帳號已解封復權，貼文已恢復正常公開狀態",
-              },
-            };
-            savePostToFirestore(restoredPost);
-            return restoredPost;
-          }
-          return p;
-        })
+      const postsToRestore = posts.filter(
+        (p) =>
+          p.authorId === updatedUser.id &&
+          (p.moderation?.status === "blocked" || p.moderation?.status === "restricted")
       );
+      if (postsToRestore.length > 0) {
+        const restoredMap = new Map<string, Post>();
+        postsToRestore.forEach((p) => {
+          const restored: Post = {
+            ...p,
+            moderation: {
+              ...p.moderation,
+              status: "approved",
+              reason: "帳號已解封復權，貼文已恢復正常公開狀態",
+            },
+          };
+          restoredMap.set(p.id, restored);
+          void savePostToFirestore(restored);
+        });
+        setPosts((prevPosts) => prevPosts.map((p) => restoredMap.get(p.id) || p));
+      }
 
       const unbanNotif: Notification = {
         id: "n_unban_" + Date.now(),
@@ -3093,10 +3280,11 @@ export default function App() {
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
     );
     if (updatedUser.id === user.id) {
+      skipNextUserFirestoreSyncRef.current = true;
       setUser(updatedUser);
       localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
     }
-    await saveUserToFirestore(updatedUser);
+    await saveUserToFirestore(updatedUser, true);
   };
 
   // User Submit Unban Appeal
@@ -3109,6 +3297,7 @@ export default function App() {
         createdAt: new Date().toISOString(),
       },
     };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) =>
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
@@ -3123,23 +3312,18 @@ export default function App() {
     status: "approved" | "restricted" | "blocked",
     reason: string
   ) => {
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id === postId) {
-          const updated: Post = {
-            ...p,
-            moderation: {
-              ...p.moderation,
-              status,
-              reason,
-            },
-          };
-          savePostToFirestore(updated);
-          return updated;
-        }
-        return p;
-      })
-    );
+    const targetPost = posts.find((p) => p.id === postId);
+    if (!targetPost) return;
+    const updated: Post = {
+      ...targetPost,
+      moderation: {
+        ...targetPost.moderation,
+        status,
+        reason,
+      },
+    };
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+    await savePostToFirestore(updated);
   };
 
   // Helper to notify mentioned users (exact @token match against live friend accounts only)
@@ -3170,7 +3354,7 @@ export default function App() {
       if (!u || !u.id) continue;
       if (u.id === senderUser.id) continue;
       if (senderUid && (u.id === senderUid || u.id === `google_${senderUid}`)) continue;
-      if (u.isGuest || u.isBanned || u.username === "guest" || u.id === "guest" || u.name?.includes("訪客")) continue;
+      if (checkIsGuest(u) || u.isBanned) continue;
 
       const cleanUsername = (u.username || "").replace(/^@+/, "").trim().toLowerCase();
       const cleanName = (u.name || "").trim().toLowerCase();
@@ -3251,19 +3435,23 @@ export default function App() {
   }) => {
     const raw = triggerContent || "";
     const hasAiMention =
-      /@(ai|ualbber(\.ai|_ai)?)\b/i.test(raw) ||
-      raw.toLowerCase().includes("@ai") ||
-      raw.toLowerCase().includes("@ualbber");
+      /(?:^|[\s,，。!！?？(（\[【:：])@(?:ai|ualbber(?:\.ai|_ai)?)(?=$|[\s,，。!！?？)）\]】:：])/i.test(raw);
 
     if (!hasAiMention) {
       return;
     }
 
-    // Daily @ualbber.ai usage quota check (4-tier: 15 / 30 / 150 / 500 per day)
-    const todayStr = new Date().toISOString().split("T")[0];
+    // Daily @ualbber.ai usage quota check (local YYYY-MM-DD reset)
+    const nowDate = new Date();
+    const todayStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(nowDate.getDate()).padStart(2, "0")}`;
     const quotaUser = allUsers.find((u) => u.id === (triggerUser.id || user.id)) || user;
-    const isSameDay = quotaUser.aiUsageDate === todayStr;
-    const currentUsageCount = isSameDay ? quotaUser.aiUsageCount || 0 : 0;
+    const prevUsageDate = quotaUser.aiUsageDate;
+    const prevUsageCount = quotaUser.aiUsageCount;
+    const isSameDay = prevUsageDate === todayStr;
+    const currentUsageCount = isSameDay ? prevUsageCount || 0 : 0;
     const quotaLimits = getPlanLimits(quotaUser);
     const dailyLimit = quotaLimits.aiDailyLimit;
 
@@ -3281,8 +3469,33 @@ export default function App() {
       return;
     }
 
-    // Record usage increment immediately
+    let quotaIncremented = false;
+    const rollbackAiQuota = () => {
+      if (!quotaIncremented || quotaUser.isGuest || !quotaUser.id) return;
+      quotaIncremented = false;
+      const rolledBackUser: User = {
+        ...quotaUser,
+        aiUsageDate: prevUsageDate,
+        aiUsageCount: prevUsageCount,
+      };
+      if (rolledBackUser.id === userRef.current?.id) {
+        skipNextUserFirestoreSyncRef.current = true;
+        setUser(rolledBackUser);
+        try {
+          localStorage.setItem("ualbber_user", JSON.stringify(rolledBackUser));
+        } catch {
+          // ignore storage error
+        }
+      }
+      setAllUsers((prev) =>
+        prev.map((u) => (u.id === rolledBackUser.id ? rolledBackUser : u))
+      );
+      void saveUserToFirestore(rolledBackUser);
+    };
+
+    // Record usage increment optimistically (rolled back on API failure)
     if (!quotaUser.isGuest && quotaUser.id) {
+      quotaIncremented = true;
       const nextCount = currentUsageCount + 1;
       const updatedQuotaUser: User = {
         ...quotaUser,
@@ -3290,16 +3503,17 @@ export default function App() {
         aiUsageCount: nextCount,
       };
       if (updatedQuotaUser.id === user.id) {
+        skipNextUserFirestoreSyncRef.current = true;
         setUser(updatedQuotaUser);
         localStorage.setItem("ualbber_user", JSON.stringify(updatedQuotaUser));
       }
       setAllUsers((prev) =>
         prev.map((u) => (u.id === updatedQuotaUser.id ? updatedQuotaUser : u))
       );
-      saveUserToFirestore(updatedQuotaUser);
+      void saveUserToFirestore(updatedQuotaUser);
     }
 
-    const postComments = comments.filter((c) => c.postId === post.id);
+    const postComments = commentsRef.current.filter((c) => c.postId === post.id);
     const commentsContextStr = postComments
       .slice(-5)
       .map((c) => `${c.authorName}: ${c.content}`)
@@ -3331,12 +3545,16 @@ export default function App() {
 
       if (!res.ok) {
         console.warn("Backend AI mention endpoint error:", res.status);
+        rollbackAiQuota();
         return;
       }
 
       const data = await res.json();
       const replyText = (data.replyText || "").trim();
-      if (!replyText) return;
+      if (!replyText) {
+        rollbackAiQuota();
+        return;
+      }
 
       const aiComment: Comment = data.comment
         ? {
@@ -3355,6 +3573,8 @@ export default function App() {
             content: replyText,
             createdAt: new Date().toISOString(),
           };
+
+      pendingLocalCommentIdsRef.current.set(aiComment.id, Date.now());
 
       const targetUserId = triggerUser.id || post.authorId;
       const postSnippet =
@@ -3382,29 +3602,29 @@ export default function App() {
       }
 
       const aiPostId = String(post.id).trim();
-      const nextCommentsWithAi = [aiComment, ...comments.filter((c) => c.id !== aiComment.id)];
+      const nextCommentsWithAi = [
+        aiComment,
+        ...commentsRef.current.filter((c) => c.id !== aiComment.id),
+      ];
       const exactAiCount = nextCommentsWithAi.filter(
         (c) => String(c.postId).trim() === aiPostId
       ).length;
       setComments((prev) => [aiComment, ...prev.filter((c) => c.id !== aiComment.id)]);
       setPosts((prev) =>
-        prev.map((p) => {
-          if (String(p.id).trim() === aiPostId) {
-            const updated = { ...p, commentsCount: exactAiCount };
-            if (!data.persistedOnServer) {
-              void updatePostCommentsCountInFirestore(p.id, exactAiCount);
-            }
-            return updated;
-          }
-          return p;
-        })
+        prev.map((p) =>
+          String(p.id).trim() === aiPostId ? { ...p, commentsCount: exactAiCount } : p
+        )
       );
+      if (!data.persistedOnServer) {
+        void updatePostCommentsCountInFirestore(aiPostId, exactAiCount);
+      }
 
       if (targetUserId === user.id) {
         setNotifications((prev) => [newNotif, ...prev.filter((n) => n.id !== newNotif.id)]);
       }
     } catch (err) {
       console.error("Trigger AI bot reply error:", err);
+      rollbackAiQuota();
     }
   };
 
@@ -3464,24 +3684,14 @@ export default function App() {
       ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
     };
 
-    saveCommentToFirestore(newComment);
+    pendingLocalCommentIdsRef.current.set(newComment.id, Date.now());
+    void saveCommentToFirestore(newComment);
 
     const nextComments = [newComment, ...comments.filter((c) => c.id !== newComment.id)];
-    const exactCount = nextComments.filter((c) => String(c.postId).trim() === normPostId).length;
-    setComments(nextComments);
-    let targetPost: Post | undefined;
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (String(p.id).trim() === normPostId) {
-          targetPost = { ...p, commentsCount: exactCount };
-          void updatePostCommentsCountInFirestore(p.id, exactCount);
-          return targetPost;
-        }
-        return p;
-      })
-    );
+    let exactCount = nextComments.filter((c) => String(c.postId).trim() === normPostId).length;
+    const postObj = posts.find((p) => String(p.id).trim() === normPostId);
 
-    const postObj = targetPost || posts.find((p) => String(p.id).trim() === normPostId);
+    let autoComment: Comment | null = null;
     if (postObj) {
       notifyMentionedUsers({
         content: safeContent,
@@ -3505,7 +3715,7 @@ export default function App() {
           (r) => r.enabled && r.keyword.trim() && lowerText.includes(r.keyword.trim().toLowerCase())
         );
         if (matchedRule) {
-          const autoComment: Comment = {
+          autoComment = {
             id: "c_auto_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
             postId: normPostId,
             authorId: currentRealUser.id,
@@ -3516,10 +3726,22 @@ export default function App() {
             content: `[自動回覆] ${matchedRule.replyText}`,
             createdAt: new Date(Date.now() + 500).toISOString(),
           };
-          saveCommentToFirestore(autoComment);
-          setComments((prev) => [autoComment, ...prev]);
+          pendingLocalCommentIdsRef.current.set(autoComment.id, Date.now());
+          void saveCommentToFirestore(autoComment);
+          exactCount += 1;
         }
       }
+    }
+
+    const finalComments = autoComment ? [autoComment, ...nextComments] : nextComments;
+    setComments(finalComments);
+    setPosts((prev) =>
+      prev.map((p) =>
+        String(p.id).trim() === normPostId ? { ...p, commentsCount: exactCount } : p
+      )
+    );
+    if (postObj) {
+      void updatePostCommentsCountInFirestore(postObj.id, exactCount);
     }
   };
 
@@ -3786,39 +4008,37 @@ export default function App() {
 
   // Vote on Poll Option
   const handleVotePoll = async (postId: string, optionId: string) => {
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id === postId && p.poll) {
-          const pollExpMs = new Date(p.poll.expiresAt).getTime();
-          const isEnded = Boolean(p.poll.isEnded || (!isNaN(pollExpMs) && pollExpMs <= Date.now()));
-          const alreadyVoted = p.poll.options.some((opt) => opt.votedUserIds?.includes(user.id));
-          if (alreadyVoted || isEnded) return p;
+    const targetPost = postsRef.current.find((p) => p.id === postId);
+    if (!targetPost || !targetPost.poll) return;
 
-          const updatedOptions = p.poll.options.map((opt) => {
-            if (opt.id === optionId) {
-              return {
-                ...opt,
-                votes: (opt.votes || 0) + 1,
-                votedUserIds: [...(opt.votedUserIds || []), user.id],
-              };
-            }
-            return opt;
-          });
-
-          const updatedPost: Post = {
-            ...p,
-            poll: {
-              ...p.poll,
-              options: updatedOptions,
-            },
-          };
-
-          savePostToFirestore(updatedPost);
-          return updatedPost;
-        }
-        return p;
-      })
+    const pollExpMs = new Date(targetPost.poll.expiresAt).getTime();
+    const isEnded = Boolean(targetPost.poll.isEnded || (!isNaN(pollExpMs) && pollExpMs <= Date.now()));
+    const alreadyVoted = targetPost.poll.options.some((opt) =>
+      opt.votedUserIds?.includes(user.id)
     );
+    if (alreadyVoted || isEnded) return;
+
+    const updatedOptions = targetPost.poll.options.map((opt) => {
+      if (opt.id === optionId) {
+        return {
+          ...opt,
+          votes: (opt.votes || 0) + 1,
+          votedUserIds: [...(opt.votedUserIds || []), user.id],
+        };
+      }
+      return opt;
+    });
+
+    const updatedPost: Post = {
+      ...targetPost,
+      poll: {
+        ...targetPost.poll,
+        options: updatedOptions,
+      },
+    };
+
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
+    await savePostToFirestore(updatedPost);
   };
 
   const handleDeletePost = async (postId: string) => {
@@ -3954,6 +4174,34 @@ export default function App() {
     await savePostToFirestore(publishedPost);
     setPosts((prev) => prev.map((p) => (p.id === postId ? publishedPost : p)));
     setScheduleNowTick(Date.now());
+    const snippet = (publishedPost.content || "").trim().slice(0, 40) || "排程貼文";
+    const schedNotif: Notification = {
+      id: `notif_sched_${publishedPost.id}`,
+      userId: user.id,
+      type: "system",
+      title: "排程貼文已發布！",
+      message: `您的排程貼文「${snippet}${publishedPost.content && publishedPost.content.length > 40 ? "…" : ""}」已成功發布上線。`,
+      postId: publishedPost.id,
+      createdAt: new Date().toISOString(),
+      read: false,
+    };
+    try {
+      const seenRaw = localStorage.getItem("ualbber_notified_scheduled_posts");
+      const parsedSeen = safeJsonParse<string[]>(seenRaw, []);
+      const seenList = Array.isArray(parsedSeen) ? parsedSeen : [];
+      if (!seenList.includes(publishedPost.id)) {
+        localStorage.setItem(
+          "ualbber_notified_scheduled_posts",
+          JSON.stringify([...seenList.slice(-199), publishedPost.id])
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+    void saveNotificationToFirestore(schedNotif).catch(() => {});
+    setNotifications((prev) =>
+      prev.some((n) => n.id === schedNotif.id) ? prev : [schedNotif, ...prev]
+    );
     showToast("貼文已立即發布！", "success");
   };
 
@@ -4082,14 +4330,13 @@ export default function App() {
   ) => {
     // 免審查直接生效判斷：若原本未設定生日或帶有首次免審查標記
     if (!user.birthDate || reason === "首次免審查設定") {
-      setUser((prev) => {
-        const updated = {
-          ...prev,
-          birthDate: newBirthDate,
-        };
-        saveUserToFirestore(updated);
-        return updated;
-      });
+      const updated: User = {
+        ...userRef.current,
+        birthDate: newBirthDate,
+      };
+      skipNextUserFirestoreSyncRef.current = true;
+      setUser(updated);
+      void saveUserToFirestore(updated);
 
       const newNotif: Notification = {
         id: "n_birth_first_" + Date.now(),
@@ -4121,14 +4368,13 @@ export default function App() {
       const resData = await res.json();
 
       if (resData.approved) {
-        setUser((prev) => {
-          const updated = {
-            ...prev,
-            birthDate: newBirthDate,
-          };
-          saveUserToFirestore(updated);
-          return updated;
-        });
+        const updated: User = {
+          ...userRef.current,
+          birthDate: newBirthDate,
+        };
+        skipNextUserFirestoreSyncRef.current = true;
+        setUser(updated);
+        void saveUserToFirestore(updated);
 
         const newNotif: Notification = {
           id: "n_birth_" + Date.now(),
@@ -4218,11 +4464,12 @@ export default function App() {
       ...user,
       sentFriendRequests: [...currentSent, targetUserId],
     };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) =>
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
     );
-    saveUserToFirestore(updatedUser);
+    void saveUserToFirestore(updatedUser);
 
     const targetUser = allUsers.find((u) => u.id === targetUserId);
     if (targetUser) {
@@ -4266,11 +4513,12 @@ export default function App() {
       ...user,
       sentFriendRequests: currentSent.filter((id) => id !== targetUserId),
     };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) =>
       prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
     );
-    saveUserToFirestore(updatedUser);
+    void saveUserToFirestore(updatedUser);
 
     const targetUser = allUsers.find((u) => u.id === targetUserId);
     if (targetUser) {
@@ -4291,6 +4539,8 @@ export default function App() {
     const senderId = notif.senderId;
     if (!senderId) return;
 
+    recentlyRemovedFriendIdsRef.current.delete(senderId);
+
     const currentFriends = user.friends || [];
     const currentReceived = user.receivedFriendRequests || [];
 
@@ -4304,8 +4554,9 @@ export default function App() {
       receivedFriendRequests: currentReceived.filter((id) => id !== senderId),
     };
 
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
-    saveUserToFirestore(updatedUser);
+    void saveUserToFirestore(updatedUser);
 
     const senderUser = allUsers.find((u) => u.id === senderId);
     let updatedSender = senderUser;
@@ -4369,11 +4620,12 @@ export default function App() {
         ...user,
         receivedFriendRequests: currentReceived.filter((id) => id !== senderId),
       };
+      skipNextUserFirestoreSyncRef.current = true;
       setUser(updatedUser);
       setAllUsers((prev) =>
         prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
       );
-      saveUserToFirestore(updatedUser);
+      void saveUserToFirestore(updatedUser);
     }
 
     const updatedNotif: Notification = {
@@ -4387,28 +4639,32 @@ export default function App() {
     );
   };
 
-  // 5. 解除好友關係
+  // 5. 解除好友關係（原子移除雙向好友清單並抑制快照競態復活）
   const handleRemoveFriend = async (targetUserId: string) => {
-    if (!targetUserId) return;
+    if (!targetUserId || !user?.id) return;
+
+    recentlyRemovedFriendIdsRef.current.set(targetUserId, Date.now());
 
     const currentFriends = user.friends || [];
-    const updatedUser = {
+    const updatedUser: User = {
       ...user,
       friends: currentFriends.filter((id) => id !== targetUserId),
     };
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
-    saveUserToFirestore(updatedUser);
+    try {
+      localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
+    } catch {
+      // ignore storage error
+    }
 
     const targetUser = allUsers.find((u) => u.id === targetUserId);
-    let updatedTarget = targetUser;
-    if (targetUser) {
-      const targetFriends = targetUser.friends || [];
-      updatedTarget = {
-        ...targetUser,
-        friends: targetFriends.filter((id) => id !== user.id),
-      };
-      void removeSelfFromTargetFriends(targetUserId, user.id);
-    }
+    const updatedTarget = targetUser
+      ? {
+          ...targetUser,
+          friends: (targetUser.friends || []).filter((id) => id !== user.id),
+        }
+      : undefined;
 
     setAllUsers((prev) =>
       prev.map((u) => {
@@ -4417,6 +4673,8 @@ export default function App() {
         return u;
       })
     );
+
+    await removeFriendAtomic(user.id, targetUserId);
   };
 
   // Viewing other user's profile state
@@ -4492,9 +4750,9 @@ export default function App() {
       return ownedIds.has(authorId) || ownedIds.has(normalizeId(authorId));
     };
 
-    const oldName = user.name;
     const oldHandleLower = (user.username || "").replace(/^@+/, "").trim().toLowerCase();
 
+    skipNextUserFirestoreSyncRef.current = true;
     setUser(updatedUser);
     setAllUsers((prev) => {
       const idx = prev.findIndex(
@@ -4508,12 +4766,12 @@ export default function App() {
       return [...prev, updatedUser];
     });
     localStorage.setItem("ualbber_user", JSON.stringify(updatedUser));
-    localStorage.setItem("happi_user", JSON.stringify(updatedUser));
 
     // Also update registered users cache in localStorage
     try {
-      const rawReg = localStorage.getItem("ualbber_registered_users") || localStorage.getItem("happi_registered_users");
-      const regList: User[] = rawReg ? JSON.parse(rawReg) : [];
+      const rawReg = localStorage.getItem("ualbber_registered_users");
+      const parsedReg = safeJsonParse<User[]>(rawReg, []);
+      const regList: User[] = Array.isArray(parsedReg) ? parsedReg : [];
       const idx = regList.findIndex(
         (u) => isOwnedAuthorId(u.id) || (u.email && u.email.toLowerCase() === updatedUser.email?.toLowerCase())
       );
@@ -4523,7 +4781,6 @@ export default function App() {
         regList.push(updatedUser);
       }
       localStorage.setItem("ualbber_registered_users", JSON.stringify(regList));
-      localStorage.setItem("happi_registered_users", JSON.stringify(regList));
     } catch (err) {
       console.error("Sync registered users error:", err);
     }
@@ -4567,14 +4824,12 @@ export default function App() {
     setPosts(updatedPosts);
     localStorage.setItem("ualbber_posts", JSON.stringify(updatedPosts));
 
-    // Sync user's comments author info
+    // Sync user's comments author info (strictly match authorId, fallback only on legacy comment missing authorId with matching handle)
     const updatedComments = comments.map((c) => {
       const commentHandleLower = (c.authorHandle || "").replace(/^@+/, "").trim().toLowerCase();
       const isOwnComment =
         isOwnedAuthorId(c.authorId) ||
-        (!c.authorId &&
-          ((oldHandleLower && commentHandleLower === oldHandleLower) ||
-            (oldName && c.authorName === oldName)));
+        (!c.authorId && Boolean(oldHandleLower) && commentHandleLower === oldHandleLower);
       if (isOwnComment) {
         const newComment = {
           ...c,
@@ -4611,6 +4866,7 @@ export default function App() {
     try {
       const targetComment = comments.find((c) => c.id === commentId);
       const targetPostId = postId || targetComment?.postId;
+      pendingLocalCommentIdsRef.current.delete(commentId);
 
       await deleteCommentFromFirestore(commentId);
       const updated = comments.filter((c) => c.id !== commentId);
@@ -4619,19 +4875,20 @@ export default function App() {
 
       if (targetPostId) {
         const normTargetPostId = String(targetPostId).trim();
+        const matchedPost = postsRef.current.find(
+          (p) => String(p.id).trim() === normTargetPostId
+        );
         const newCount = updated.filter(
           (c) => String(c.postId).trim() === normTargetPostId
         ).length;
         setPosts((prevPosts) =>
-          prevPosts.map((p) => {
-            if (String(p.id).trim() === normTargetPostId) {
-              const updatedPost = { ...p, commentsCount: newCount };
-              void updatePostCommentsCountInFirestore(p.id, newCount);
-              return updatedPost;
-            }
-            return p;
-          })
+          prevPosts.map((p) =>
+            String(p.id).trim() === normTargetPostId ? { ...p, commentsCount: newCount } : p
+          )
         );
+        if (matchedPost) {
+          void updatePostCommentsCountInFirestore(matchedPost.id, newCount);
+        }
       }
     } catch (err) {
       console.error("Delete comment error:", err);
@@ -4658,13 +4915,82 @@ export default function App() {
     [posts, scheduleNowTick]
   );
 
+  const seenFutureScheduledIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     if (!hasFutureScheduledPost) return;
     const intervalId = window.setInterval(() => {
       setScheduleNowTick(Date.now());
-    }, 30 * 1000);
+    }, 15 * 1000);
     return () => window.clearInterval(intervalId);
   }, [hasFutureScheduledPost]);
+
+  useEffect(() => {
+    if (!user?.id || user.isGuest) return;
+    const raw = localStorage.getItem("ualbber_notified_scheduled_posts");
+    const parsedSeen = safeJsonParse<string[]>(raw, []);
+    const persistedSeen: string[] = Array.isArray(parsedSeen) ? parsedSeen : [];
+    const persistedSet = new Set(persistedSeen);
+    const newlyPublished: Post[] = [];
+
+    for (const p of posts) {
+      if (!p.scheduledAt) continue;
+      const isOwner =
+        p.authorId === user.id ||
+        Boolean(
+          p.pageId &&
+            pages.some(
+              (pg) =>
+                pg.id === p.pageId &&
+                (pg.ownerId === user.id || pg.members?.some((m) => m.userId === user.id))
+            )
+        );
+      if (!isOwner) continue;
+
+      const schedMs = new Date(p.scheduledAt).getTime();
+      if (Number.isNaN(schedMs)) continue;
+
+      if (schedMs > scheduleNowTick) {
+        seenFutureScheduledIdsRef.current.add(p.id);
+      } else if (
+        (seenFutureScheduledIdsRef.current.has(p.id) || Date.now() - schedMs < 24 * 60 * 60 * 1000) &&
+        !persistedSet.has(p.id)
+      ) {
+        persistedSet.add(p.id);
+        seenFutureScheduledIdsRef.current.delete(p.id);
+        newlyPublished.push(p);
+      }
+    }
+
+    if (newlyPublished.length === 0) return;
+
+    try {
+      localStorage.setItem(
+        "ualbber_notified_scheduled_posts",
+        JSON.stringify(Array.from(persistedSet).slice(-200))
+      );
+    } catch {
+      // ignore storage errors
+    }
+
+    for (const p of newlyPublished) {
+      const snippet = (p.content || "").trim().slice(0, 40) || "排程貼文";
+      const notif: Notification = {
+        id: `notif_sched_${p.id}`,
+        userId: user.id,
+        type: "system",
+        title: "排程貼文已發布！",
+        message: `您的排程貼文「${snippet}${p.content && p.content.length > 40 ? "…" : ""}」已準時發布上線。`,
+        postId: p.id,
+        createdAt: new Date().toISOString(),
+        read: false,
+      };
+      void saveNotificationToFirestore(notif).catch(() => {});
+      setNotifications((prev) =>
+        prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev]
+      );
+    }
+  }, [posts, pages, scheduleNowTick, user?.id, user?.isGuest]);
 
   // Filter posts based on active hashtag or current view
   const allOwnedPosts = posts.filter((p) => {
@@ -4722,6 +5048,9 @@ export default function App() {
     ]
   );
 
+  const filteredFeedPostsRef = useRef<Post[]>(filteredFeedPosts);
+  filteredFeedPostsRef.current = filteredFeedPosts;
+
   // 穩定的排序 ID 清單：僅於進入首頁、貼文集合變動、切換個人化設定、重設資料或標記不感興趣時重新計算，避免閱讀時卡片跳動
   const feedIdSignature = useMemo(
     () => filteredFeedPosts.map((p) => p.id).join(","),
@@ -4732,12 +5061,12 @@ export default function App() {
   useEffect(() => {
     if (activeTab !== "home" && rankedPostIds.length > 0) return;
     const ranked = rankFeedPosts({
-      posts: filteredFeedPosts,
-      user,
-      pages,
-      allUsers,
+      posts: filteredFeedPostsRef.current,
+      user: userRef.current,
+      pages: pagesRef.current,
+      allUsers: allUsersRef.current,
       personalization: personalizationRef.current,
-      comments,
+      comments: commentsRef.current,
       focusedPostId,
       sessionSeed: sessionSeedRef.current,
     });
@@ -5131,83 +5460,150 @@ export default function App() {
   // Story Clock expiration auto-deletion & Poll ending notification scanner
   useEffect(() => {
     const monitorInterval = setInterval(() => {
+      if (
+        !isLoggedInRef.current ||
+        !firebaseUserRef.current?.emailVerified ||
+        !userRef.current?.id ||
+        userRef.current.isGuest
+      ) {
+        return;
+      }
+
       const nowMs = Date.now();
-      setPosts((prev) => {
-        let changed = false;
+      const currentUser = userRef.current;
+      const isAdmin = checkIsAdmin(currentUser);
+      const currentPosts = postsRef.current;
+      const currentPages = pagesRef.current;
 
-        const nextPosts = prev
-          .filter((p) => {
-            // Story post clock expiration -> automatically deleted by online users
-            if (p.expiresAt) {
-              const expMs = new Date(p.expiresAt).getTime();
-              if (!isNaN(expMs) && expMs <= nowMs) {
-                changed = true;
-                deletePostFromFirestore(p.id);
-                return false; // delete post from client view & firestore
-              }
+      const expiredPostIdsToDeleteLocally = new Set<string>();
+      const expiredPostIdsToDeleteFirestore: string[] = [];
+      const pollUpdatedById = new Map<string, Post>();
+      const pollsToPersistFirestore: Post[] = [];
+      const notificationsToPersist: Notification[] = [];
+      const localNotificationsToAdd: Notification[] = [];
+
+      for (const p of currentPosts) {
+        if (p.expiresAt) {
+          const expMs = new Date(p.expiresAt).getTime();
+          if (!isNaN(expMs) && expMs <= nowMs) {
+            expiredPostIdsToDeleteLocally.add(p.id);
+            const isPostOwner = p.authorId === currentUser.id;
+            const postPage = p.pageId ? currentPages.find((pg) => pg.id === p.pageId) : undefined;
+            const isPageOwnerOrAdmin = Boolean(
+              postPage &&
+                (postPage.ownerId === currentUser.id ||
+                  postPage.members?.some((m) => m.userId === currentUser.id && m.role === "admin"))
+            );
+            if (isPostOwner || isPageOwnerOrAdmin || isAdmin) {
+              expiredPostIdsToDeleteFirestore.push(p.id);
             }
-            return true;
-          })
-          .map((p) => {
-            // Poll expiration & notification check
-            if (p.poll && !p.poll.notifiedParticipants) {
-              const pollExpMs = new Date(p.poll.expiresAt).getTime();
-              if (!isNaN(pollExpMs) && pollExpMs <= nowMs) {
-                changed = true;
-                const options = p.poll.options || [];
-                let maxVotes = -1;
-                let winningOption = options[0]?.text || "無答案";
+            continue;
+          }
+        }
 
-                options.forEach((opt) => {
-                  if ((opt.votes || 0) > maxVotes) {
-                    maxVotes = opt.votes || 0;
-                    winningOption = opt.text;
-                  }
-                });
+        if (p.poll && !p.poll.notifiedParticipants && !processedEndedPollIdsRef.current.has(p.id)) {
+          const pollExpMs = new Date(p.poll.expiresAt).getTime();
+          if (!isNaN(pollExpMs) && pollExpMs <= nowMs) {
+            const isPollOwner = p.authorId === currentUser.id;
+            const pollPage = p.pageId ? currentPages.find((pg) => pg.id === p.pageId) : undefined;
+            const isPageManager = Boolean(
+              pollPage &&
+                (pollPage.ownerId === currentUser.id ||
+                  pollPage.members?.some(
+                    (m) => m.userId === currentUser.id && (m.role === "admin" || m.role === "editor")
+                  ))
+            );
 
-                // Collect all participants who voted
-                const allVoterIds: string[] = Array.from(
-                  new Set(options.flatMap((opt) => opt.votedUserIds || []))
-                );
+            if (isPollOwner || isPageManager || isAdmin) {
+              processedEndedPollIdsRef.current.add(p.id);
+              const options = p.poll.options || [];
+              let maxVotes = 0;
+              let winningOption = options[0]?.text || "無答案";
 
-                // Notify each participant
-                allVoterIds.forEach((voterId: string) => {
-                  const userChoiceOpt = options.find((opt) => opt.votedUserIds?.includes(voterId));
-                  const userChoiceText = userChoiceOpt?.text || "未知選項";
+              options.forEach((opt) => {
+                const count = opt.votes || 0;
+                if (count > maxVotes) {
+                  maxVotes = count;
+                  winningOption = opt.text;
+                }
+              });
 
-                  const notif: Notification = {
-                    id: `notif_poll_${p.id}_${voterId}_${Date.now()}`,
-                    userId: voterId,
-                    type: "poll_result",
-                    title: `票選活動「${p.content.length > 15 ? p.content.slice(0, 15) + "..." : p.content}」已結束`,
-                    message: `票選活動 ${p.content.length > 10 ? p.content.slice(0, 10) + "..." : p.content} 已結束，你選的 ${userChoiceText} 選項獲得了最高票 ${userChoiceOpt?.votes || 0} 票 / 最多人投的是 ${winningOption}，總共有 ${maxVotes} 票，前往查看！`,
-                    createdAt: new Date().toISOString(),
-                    read: false,
-                    postId: p.id,
-                  };
+              const allVoterIds: string[] = Array.from(
+                new Set(options.flatMap((opt) => opt.votedUserIds || []))
+              );
 
-                  saveNotificationToFirestore(notif);
-                  if (voterId === user.id) {
-                    setNotifications((nPrev) => [notif, ...nPrev]);
-                  }
-                });
+              const postSnippet15 = p.content.length > 15 ? p.content.slice(0, 15) + "..." : p.content;
+              const postSnippet10 = p.content.length > 10 ? p.content.slice(0, 10) + "..." : p.content;
 
-                const updatedPost: Post = {
-                  ...p,
-                  poll: {
-                    ...p.poll,
-                    isEnded: true,
-                    notifiedParticipants: true,
-                  },
+              allVoterIds.forEach((voterId: string) => {
+                const userChoiceOpt = options.find((opt) => opt.votedUserIds?.includes(voterId));
+                const userChoiceText = userChoiceOpt?.text || "未知選項";
+                const notif: Notification = {
+                  id: `notif_poll_${p.id}_${voterId}`,
+                  userId: voterId,
+                  type: "poll_result",
+                  title: `票選活動「${postSnippet15}」已結束`,
+                  message:
+                    maxVotes <= 0
+                      ? `票選活動 ${postSnippet10} 已結束，本次無人投票，前往查看！`
+                      : `票選活動 ${postSnippet10} 已結束，你選的 ${userChoiceText} 獲得 ${userChoiceOpt?.votes || 0} 票；最高票為 ${winningOption}（${maxVotes} 票），前往查看！`,
+                  createdAt: new Date().toISOString(),
+                  read: false,
+                  postId: p.id,
                 };
-                savePostToFirestore(updatedPost);
-                return updatedPost;
-              }
-            }
-            return p;
-          });
+                notificationsToPersist.push(notif);
+                if (voterId === currentUser.id) {
+                  localNotificationsToAdd.push(notif);
+                }
+              });
 
-        return changed ? nextPosts : prev;
+              const updatedPost: Post = {
+                ...p,
+                poll: {
+                  ...p.poll,
+                  isEnded: true,
+                  notifiedParticipants: true,
+                },
+              };
+              pollUpdatedById.set(p.id, updatedPost);
+              pollsToPersistFirestore.push(updatedPost);
+            } else if (!p.poll.isEnded) {
+              pollUpdatedById.set(p.id, {
+                ...p,
+                poll: {
+                  ...p.poll,
+                  isEnded: true,
+                },
+              });
+            }
+          }
+        }
+      }
+
+      if (expiredPostIdsToDeleteLocally.size > 0 || pollUpdatedById.size > 0) {
+        setPosts((prev) =>
+          prev
+            .filter((p) => !expiredPostIdsToDeleteLocally.has(p.id))
+            .map((p) => pollUpdatedById.get(p.id) || p)
+        );
+      }
+
+      if (localNotificationsToAdd.length > 0) {
+        setNotifications((prev) => {
+          const existingIds = new Set(prev.map((n) => n.id));
+          const fresh = localNotificationsToAdd.filter((n) => !existingIds.has(n.id));
+          return fresh.length > 0 ? [...fresh, ...prev] : prev;
+        });
+      }
+
+      expiredPostIdsToDeleteFirestore.forEach((id) => {
+        void deletePostFromFirestore(id);
+      });
+      notificationsToPersist.forEach((notif) => {
+        void saveNotificationToFirestore(notif);
+      });
+      pollsToPersistFirestore.forEach((updatedPost) => {
+        void savePostToFirestore(updatedPost);
       });
     }, 5000);
 
@@ -5345,6 +5741,7 @@ export default function App() {
           device2faEnabled={Boolean(targetVerifyUser.device2faEnabled)}
           onVerified={async () => {
             const verifiedUser = registerSessionForUser(targetVerifyUser, true);
+            skipNextUserFirestoreSyncRef.current = true;
             setUser(verifiedUser);
             localStorage.setItem("ualbber_user", JSON.stringify(verifiedUser));
             await saveUserToFirestore(verifiedUser).catch(() => {});

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import { X, MessageSquarePlus, Image as ImageIcon, Camera, Send, CheckCircle2, Clock, AlertCircle, Trash2, History, ChevronRight, Tag, Bug, Lightbulb, MessageCircle } from "lucide-react";
+import { X, MessageSquarePlus, Image as ImageIcon, Camera, Video, Loader2, Send, CheckCircle2, Clock, AlertCircle, Trash2, History, ChevronRight, Tag, Bug, Lightbulb, MessageCircle } from "lucide-react";
 import { FeedbackItem, FeedbackType, User } from "../types";
 import { saveFeedbackToFirestore } from "../services/firestoreService";
 import { getFeedbackChatRoomId, initFeedbackChatChannelRtdb } from "../lib/chatRtdb";
@@ -7,6 +7,7 @@ import { FeedbackChatModal } from "./FeedbackChatModal";
 import { CameraCaptureModal } from "./CameraCaptureModal";
 import { compressImageFile, getFeedbackTicketNumber } from "../utils";
 import { getEffectivePlanTier } from "../lib/planConfig";
+import { uploadFileToStorage } from "../lib/storageUpload";
 
 interface FeedbackModalProps {
   isOpen: boolean;
@@ -34,7 +35,10 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  const [videos, setVideos] = useState<string[]>([]);
   const [isCompressing, setIsCompressing] = useState(false);
+  const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [videoUploadProgress, setVideoUploadProgress] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submittedTicketNum, setSubmittedTicketNum] = useState<string | null>(null);
@@ -46,6 +50,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const [isCameraOpen, setIsCameraOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
@@ -84,6 +89,45 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 
   const removeImage = (index: number) => {
     setImages((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (videos.length >= 2) {
+      setErrorMessage("最多只能上傳 2 部影片喔！");
+      return;
+    }
+    if (!file.type.startsWith("video/")) {
+      setErrorMessage("請選擇影片檔案（如 MP4、MOV、WebM）。");
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      setErrorMessage("單部影片大小不可超過 50MB。");
+      return;
+    }
+
+    setErrorMessage("");
+    setIsUploadingVideo(true);
+    setVideoUploadProgress(0);
+    try {
+      const videoUrl = await uploadFileToStorage(file, "posts/videos", (pct) => {
+        setVideoUploadProgress(pct);
+      });
+      setVideos((prev) => [...prev, videoUrl]);
+    } catch (err: any) {
+      console.error("Video upload error:", err);
+      setErrorMessage(err?.message || "影片上傳失敗，請重試");
+    } finally {
+      setIsUploadingVideo(false);
+      setVideoUploadProgress(0);
+    }
+  };
+
+  const removeVideo = (index: number) => {
+    setVideos((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -127,6 +171,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         title: title.trim(),
         content: content.trim(),
         images,
+        ...(videos.length > 0 ? { videos } : {}),
         status: "pending",
         createdAt: new Date().toISOString(),
         chatRoomId,
@@ -153,6 +198,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       setTitle("");
       setContent("");
       setImages([]);
+      setVideos([]);
     } catch (err) {
       console.error("Feedback submission error:", err);
       setErrorMessage("提交失敗，請重試");
@@ -211,55 +257,56 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white w-full max-w-xl rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="bg-white w-full max-w-xl rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[92dvh]">
         {/* Modal Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-          <div className="flex items-center gap-2">
-            <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl">
+        <div className="px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-100 flex items-center justify-between gap-3 bg-slate-50/50 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl shrink-0">
               <MessageSquarePlus className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900">意見與錯誤反饋</h3>
-              <p className="text-xs text-slate-500">協助我們改善社群體驗，回報問題將由管理員專人處理</p>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900 leading-snug">意見與錯誤反饋</h3>
+              <p className="text-xs text-slate-500 leading-snug">協助我們改善社群體驗，回報問題將由管理員專人處理</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-colors cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-colors cursor-pointer shrink-0"
+            aria-label="關閉反饋視窗"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Tabs */}
-        <div className="flex border-b border-slate-100 bg-slate-50/30 px-6">
+        <div className="flex border-b border-slate-100 bg-slate-50/30 px-4 sm:px-6 shrink-0 overflow-x-auto">
           <button
             onClick={() => setActiveTab("create")}
-            className={`py-3 px-4 font-bold text-xs flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
+            className={`py-3 px-3.5 sm:px-4 font-bold text-xs flex items-center gap-1.5 border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === "create"
                 ? "border-emerald-600 text-emerald-600"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <MessageSquarePlus className="w-4 h-4" />
-            提交新反饋
+            <MessageSquarePlus className="w-4 h-4 shrink-0" />
+            <span>提交新反饋</span>
           </button>
           <button
             onClick={() => setActiveTab("history")}
-            className={`py-3 px-4 font-bold text-xs flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
+            className={`py-3 px-3.5 sm:px-4 font-bold text-xs flex items-center gap-1.5 border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === "history"
                 ? "border-emerald-600 text-emerald-600"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <History className="w-4 h-4" />
-            歷史紀錄 ({userFeedbacks.length})
+            <History className="w-4 h-4 shrink-0" />
+            <span>歷史紀錄 ({userFeedbacks.length})</span>
           </button>
         </div>
 
         {/* Modal Content */}
-        <div className="p-6 overflow-y-auto flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain flex-1 min-h-0">
           {activeTab === "create" ? (
             <form onSubmit={handleSubmit} className="space-y-4">
               {submitSuccess && (
@@ -277,13 +324,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                     </span>
                   </div>
                   {lastSubmittedFeedback && (
-                    <div className="flex items-center gap-2 pl-6">
+                    <div className="flex flex-wrap items-center gap-2 sm:pl-6">
                       <button
                         type="button"
                         onClick={() => setActiveChatFeedback(lastSubmittedFeedback)}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                       >
-                        <MessageCircle className="w-3.5 h-3.5" />
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                         <span>立即進入聊天頻道</span>
                       </button>
                       <button
@@ -292,7 +339,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                           setSubmitSuccess(false);
                           setActiveTab("history");
                         }}
-                        className="px-3 py-1.5 bg-white hover:bg-emerald-100/70 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl cursor-pointer transition-colors"
+                        className="px-3 py-1.5 bg-white hover:bg-emerald-100/70 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl cursor-pointer transition-colors whitespace-nowrap"
                       >
                         查看回報紀錄
                       </button>
@@ -315,37 +362,37 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setType("bug")}
-                    className={`p-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    className={`px-2 py-2.5 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap ${
                       type === "bug"
                         ? "bg-rose-50 border-rose-400 text-rose-700 shadow-xs"
                         : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
                     }`}
                   >
-                    <Bug className="w-3.5 h-3.5" />
-                    <span>系統錯誤 (Bug)</span>
+                    <Bug className="w-3.5 h-3.5 shrink-0" />
+                    <span>系統錯誤</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setType("feature")}
-                    className={`p-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    className={`px-2 py-2.5 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap ${
                       type === "feature"
                         ? "bg-purple-50 border-purple-400 text-purple-700 shadow-xs"
                         : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
                     }`}
                   >
-                    <Lightbulb className="w-3.5 h-3.5" />
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                     <span>功能建議</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setType("other")}
-                    className={`p-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    className={`px-2 py-2.5 rounded-xl text-[11px] sm:text-xs font-bold border transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap ${
                       type === "other"
                         ? "bg-emerald-50 border-emerald-400 text-emerald-700 shadow-xs"
                         : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
                     }`}
                   >
-                    <MessageCircle className="w-3.5 h-3.5" />
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>其他問題</span>
                   </button>
                 </div>
@@ -392,7 +439,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 </div>
 
                 {/* Previews */}
-                <div className="grid grid-cols-4 gap-2 mb-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-2">
                   {images.map((img, index) => (
                     <div key={index} className="relative group aspect-square rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
                       <img src={img} alt="上傳預覽" className="w-full h-full object-cover" />
@@ -412,10 +459,10 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                         type="button"
                         disabled={isCompressing}
                         onClick={() => fileInputRef.current?.click()}
-                        className="aspect-square border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
+                        className="min-h-[84px] sm:aspect-square px-2 py-3 border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
                       >
-                        <ImageIcon className="w-5 h-5 mb-1" />
-                        <span className="text-[10px] font-bold">
+                        <ImageIcon className="w-5 h-5 mb-1 shrink-0" />
+                        <span className="text-[11px] font-bold whitespace-nowrap">
                           {isCompressing ? "壓縮中..." : "+ 上傳圖片"}
                         </span>
                       </button>
@@ -423,10 +470,10 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                         type="button"
                         disabled={isCompressing}
                         onClick={() => setIsCameraOpen(true)}
-                        className="aspect-square border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
+                        className="min-h-[84px] sm:aspect-square px-2 py-3 border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer"
                       >
-                        <Camera className="w-5 h-5 mb-1" />
-                        <span className="text-[10px] font-bold">拍照附圖</span>
+                        <Camera className="w-5 h-5 mb-1 shrink-0" />
+                        <span className="text-[11px] font-bold whitespace-nowrap">拍照附圖</span>
                       </button>
                     </>
                   )}
@@ -440,17 +487,86 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                   onChange={handleImageUpload}
                   className="hidden"
                 />
+
+                {/* Video Upload */}
+                <div className="pt-3 border-t border-slate-100 mt-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                      <Video className="w-3.5 h-3.5 text-slate-500" />
+                      附加影片（上限 50MB / 最多 2 部）
+                    </label>
+                    <span className="text-[11px] text-slate-400">{videos.length}/2</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {videos.map((vidUrl, index) => (
+                      <div key={index} className="relative rounded-xl overflow-hidden border border-slate-200 bg-black">
+                        <video
+                          src={vidUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className="w-full max-h-40 object-contain"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeVideo(index)}
+                          className="absolute top-1.5 right-1.5 bg-black/70 hover:bg-rose-600 text-white p-1.5 rounded-full transition-all cursor-pointer"
+                          title="移除影片"
+                          aria-label="移除影片"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+
+                    {videos.length < 2 && (
+                      <button
+                        type="button"
+                        disabled={isUploadingVideo}
+                        onClick={() => videoInputRef.current?.click()}
+                        className="h-24 border-2 border-dashed border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 transition-all cursor-pointer disabled:opacity-60"
+                      >
+                        {isUploadingVideo ? (
+                          <>
+                            <Loader2 className="w-5 h-5 mb-1 animate-spin text-emerald-600" />
+                            <span className="text-[11px] font-bold text-emerald-700">
+                              上傳中 {videoUploadProgress}%
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Video className="w-5 h-5 mb-1" />
+                            <span className="text-[11px] font-bold">+ 上傳影片</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    ref={videoInputRef}
+                    type="file"
+                    accept="video/*"
+                    onChange={handleVideoUpload}
+                    className="hidden"
+                  />
+                </div>
               </div>
 
               {/* Submit Button */}
               <div className="pt-2">
                 <button
                   type="submit"
-                  disabled={isSubmitting || isCompressing}
+                  disabled={isSubmitting || isCompressing || isUploadingVideo}
                   className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Send className="w-4 h-4" />
-                  {isSubmitting ? "正在提交中..." : "確認發送反饋"}
+                  {isSubmitting
+                    ? "正在提交中..."
+                    : isUploadingVideo
+                    ? `影片上傳中 (${videoUploadProgress}%)`
+                    : "確認發送反饋"}
                 </button>
               </div>
             </form>
@@ -499,6 +615,21 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                       </div>
                     )}
 
+                    {fb.videos && fb.videos.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        {fb.videos.map((vidUrl, idx) => (
+                          <video
+                            key={idx}
+                            src={vidUrl}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="w-full max-h-48 rounded-lg border border-slate-200 bg-black"
+                          />
+                        ))}
+                      </div>
+                    )}
+
                     {/* Admin Reply Box */}
                     {fb.adminReply && (
                       <div className="mt-3 p-3 bg-white border border-emerald-200 rounded-xl space-y-1">
@@ -517,13 +648,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/60">
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-200/60">
                       <button
                         type="button"
                         onClick={() => setActiveChatFeedback(fb)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        <MessageCircle className="w-3.5 h-3.5" />
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                         <span>開啟聊天頻道</span>
                       </button>
                       <div className="text-[10px] text-slate-400 text-right">

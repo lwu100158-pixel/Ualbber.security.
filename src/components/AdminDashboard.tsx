@@ -64,7 +64,7 @@ import {
   saveFeedbackReplyTemplatesToFirestore,
   subscribeFeedbackReplyTemplates,
 } from "../services/firestoreService";
-import { getFeedbackTicketNumber, checkIsGuest, checkIsAdmin, downloadImageFile } from "../utils";
+import { getFeedbackTicketNumber, checkIsGuest, checkIsAdmin, downloadImageFile, downloadMediaFile } from "../utils";
 import {
   getAllChatTemplates,
   getStoredAdminTemplates,
@@ -1841,6 +1841,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Video Previews if any */}
+                    {fb.videos && fb.videos.length > 0 && (() => {
+                      const vidBaseName = ticketNum ? `feedback-${ticketNum.replace(/^#/, "")}` : `feedback-${fb.id.slice(-6)}`;
+                      return (
+                        <div className="space-y-2 pt-1">
+                          <span className="text-[11px] font-bold text-slate-500">
+                            附檔影片（{fb.videos.length} 部）
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {fb.videos.map((vidUrl, idx) => {
+                              const fileName = `${vidBaseName}-video-${idx + 1}`;
+                              return (
+                                <div key={idx} className="rounded-xl overflow-hidden border border-slate-200 bg-black space-y-0">
+                                  <video
+                                    src={vidUrl}
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    className="w-full max-h-56 object-contain"
+                                  />
+                                  <div className="bg-slate-900 px-3 py-2 flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-slate-200 truncate">
+                                      影片 {idx + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => downloadMediaFile(vidUrl, fileName, "mp4")}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      下載影片
+                                    </button>
+                                  </div>
                                 </div>
                               );
                             })}

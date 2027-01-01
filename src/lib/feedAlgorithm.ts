@@ -237,11 +237,13 @@ export const applyExplicitSignal = (
     next.tagScores[tag] = Math.min(40, (next.tagScores[tag] || 0) + weights.tag);
   }
 
+  const safeFame = Number.isFinite(creatorFame) ? Math.min(1, Math.max(0, creatorFame)) : 0.5;
+
   // 更新使用者常看頻道的知名度分析
   next.popularityPreference = Number(
     (
       next.popularityPreference * (1 - weights.emaRate) +
-      creatorFame * weights.emaRate
+      safeFame * weights.emaRate
     ).toFixed(4)
   );
 
@@ -264,8 +266,9 @@ export const applyDwellSignal = (
   isKnownRelation: boolean
 ): PersonalizationProfile | null => {
   if (!profile.enabled) return null;
-  if (dwellMs < 750) return null;
+  if (!Number.isFinite(dwellMs) || dwellMs < 750) return null;
 
+  const safeFame = Number.isFinite(creatorFame) ? Math.min(1, Math.max(0, creatorFame)) : 0.5;
   const creatorKey = getCreatorKey(post);
   const isUnseenCreator =
     !isKnownRelation && !profile.seenCreatorIds.includes(creatorKey);
@@ -301,7 +304,7 @@ export const applyDwellSignal = (
       }
       // 根據停留對象更新知名度偏好
       next.popularityPreference = Number(
-        (next.popularityPreference * 0.88 + creatorFame * 0.12).toFixed(4)
+        (next.popularityPreference * 0.88 + safeFame * 0.12).toFixed(4)
       );
     }
 
@@ -369,7 +372,9 @@ export const rankFeedPosts = ({
         if (aF && !bF) return -1;
         if (!aF && bF) return 1;
       }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      const ta = new Date(a.createdAt).getTime();
+      const tb = new Date(b.createdAt).getTime();
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
     });
   }
 
@@ -393,7 +398,8 @@ export const rankFeedPosts = ({
     comments
       .filter(
         (c) =>
-          c.authorHandle === `@${user.username}` || c.authorName === user.name
+          (c.authorId && c.authorId === user.id) ||
+          (!c.authorId && Boolean(user.username) && c.authorHandle === `@${user.username}`)
       )
       .map((c) => String(c.postId).trim())
   );
@@ -459,10 +465,10 @@ export const rankFeedPosts = ({
       Math.max(post.likes || 0, reactionCount) +
       (post.commentsCount || 0) * 2 +
       pollVotes * 0.5;
-    const ageHours = Math.max(
-      0,
-      (now - new Date(post.createdAt).getTime()) / (1000 * 60 * 60)
-    );
+    const createdMs = new Date(post.createdAt).getTime();
+    const ageHours = Number.isFinite(createdMs)
+      ? Math.max(0, (now - createdMs) / (1000 * 60 * 60))
+      : 24 * 30;
     const hotnessComponent =
       (Math.log10(1 + engagement) * 14) / Math.pow(ageHours / 12 + 1, 0.85);
     const freshnessComponent = 14 * Math.exp(-ageHours / 18);

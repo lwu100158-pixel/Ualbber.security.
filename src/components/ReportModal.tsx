@@ -22,6 +22,7 @@ interface ReportModalProps {
   onSubmitReport: (reportData: {
     targetUserId: string;
     targetUserName: string;
+    reportedPostId?: string;
     reportedContent?: string;
     reportedImageUrl?: string;
     category: string;
@@ -88,6 +89,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       await onSubmitReport({
         targetUserId: targetUser.id,
         targetUserName: targetUser.name,
+        reportedPostId: targetPost?.id,
         reportedContent: targetPost ? targetPost.content : undefined,
         reportedImageUrl: effectiveImageUrl,
         category,

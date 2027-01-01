@@ -2,6 +2,7 @@ import { SecuritySession, TrustedDevice, User } from "../types";
 
 const DEVICE_ID_KEY = "ualbber_device_id";
 const SESSION_ID_KEY = "ualbber_current_session_id";
+const SESSION_CREATED_AT_KEY = "ualbber_current_session_created_at";
 const CACHED_IP_KEY = "ualbber_client_ip_cache";
 const IP_CACHE_TTL_MS = 15 * 60 * 1000;
 
@@ -90,10 +91,24 @@ export function getCurrentSessionId(): string {
         .toString(36)
         .slice(2, 10)}`;
       localStorage.setItem(SESSION_ID_KEY, existing);
+      localStorage.setItem(SESSION_CREATED_AT_KEY, new Date().toISOString());
+    } else if (!localStorage.getItem(SESSION_CREATED_AT_KEY)) {
+      localStorage.setItem(SESSION_CREATED_AT_KEY, new Date().toISOString());
     }
     return existing;
   } catch {
     return `sess_fallback`;
+  }
+}
+
+export function getCurrentSessionCreatedAt(): number {
+  try {
+    const raw = localStorage.getItem(SESSION_CREATED_AT_KEY);
+    if (!raw) return 0;
+    const ms = new Date(raw).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -103,6 +118,7 @@ export function rotateCurrentSessionId(): string {
     .slice(2, 10)}`;
   try {
     localStorage.setItem(SESSION_ID_KEY, nextId);
+    localStorage.setItem(SESSION_CREATED_AT_KEY, new Date().toISOString());
   } catch {
     // ignore storage errors
   }
@@ -173,14 +189,6 @@ export function isSameDeviceSession(
   ) {
     return true;
   }
-  if (
-    existing.ip &&
-    incoming.ip &&
-    existing.ip === incoming.ip &&
-    existing.os === incoming.os
-  ) {
-    return true;
-  }
   return false;
 }
 
@@ -204,15 +212,7 @@ export function deduplicateTrustedDevices(
   const result: TrustedDevice[] = [];
   for (const d of devices || []) {
     if (!d || !d.id) continue;
-    const alreadyExists = result.some(
-      (kept) =>
-        kept.id === d.id ||
-        (Boolean(kept.ip) &&
-          Boolean(d.ip) &&
-          kept.ip === d.ip &&
-          kept.os === d.os &&
-          kept.browser === d.browser)
-    );
+    const alreadyExists = result.some((kept) => kept.id === d.id);
     if (!alreadyExists) {
       result.push(d);
     }
@@ -227,15 +227,24 @@ export function isCurrentSessionRevoked(user: Partial<User> | null | undefined):
     return true;
   }
   if (user.sessionRevokedBefore && Array.isArray(user.securitySessions)) {
-    const currentSess = user.securitySessions.find((s) => s.id === sessionId);
-    if (!currentSess) {
-      return true;
-    }
     const cutoff = new Date(user.sessionRevokedBefore).getTime();
-    const sessTime = new Date(currentSess.createdAt).getTime();
-    if (!isNaN(cutoff) && !isNaN(sessTime) && sessTime < cutoff) {
-      return true;
+    if (isNaN(cutoff)) return false;
+
+    const currentSess = user.securitySessions.find((s) => s.id === sessionId);
+    if (currentSess) {
+      const sessTime = new Date(currentSess.createdAt).getTime();
+      if (!isNaN(sessTime) && sessTime < cutoff) {
+        return true;
+      }
+      return false;
     }
+
+    // If currentSess hasn't synced to Firestore yet, compare local session creation time
+    const localCreatedAt = getCurrentSessionCreatedAt();
+    if (localCreatedAt > 0 && localCreatedAt >= cutoff) {
+      return false;
+    }
+    return true;
   }
   return false;
 }

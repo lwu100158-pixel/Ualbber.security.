@@ -1,8 +1,35 @@
 import { FeedbackItem, User } from "./types";
 
+export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed === null || parsed === undefined ? fallback : (parsed as T);
+  } catch {
+    return fallback;
+  }
+}
+
 export function calculateAge(birthDateStr: string | null | undefined): number {
   if (!birthDateStr) return 0;
-  const birthDate = new Date(birthDateStr);
+  const trimmed = birthDateStr.trim();
+  let birthDate: Date;
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|T)/);
+  if (ymdMatch) {
+    const year = parseInt(ymdMatch[1], 10);
+    const month = parseInt(ymdMatch[2], 10);
+    const day = parseInt(ymdMatch[3], 10);
+    birthDate = new Date(year, month - 1, day);
+    if (
+      birthDate.getFullYear() !== year ||
+      birthDate.getMonth() !== month - 1 ||
+      birthDate.getDate() !== day
+    ) {
+      return 0;
+    }
+  } else {
+    birthDate = new Date(trimmed);
+  }
   if (isNaN(birthDate.getTime())) return 0;
 
   const today = new Date();
@@ -129,62 +156,33 @@ export function isDarkBgColor(colorStr?: string): boolean {
   return darkKeywords.some((d) => str.toLowerCase().includes(d));
 }
 
+const ADMIN_EMAILS = new Set([
+  "lwu100158@gmail.com",
+  "yifan.liu0808@gmail.com",
+  "admin@happi.com",
+  "admin@lifeora.com",
+]);
+
 export function checkIsAdmin(user?: { username?: string; id?: string; email?: string; name?: string; isAdmin?: boolean } | null): boolean {
   if (!user) return false;
 
-  // 1. Explicit boolean flag
+  // 1. Explicit boolean flag (validated by Firestore rules against unauthorized writes)
   if ("isAdmin" in user && typeof user.isAdmin === "boolean" && user.isAdmin) {
     return true;
   }
 
-  // 2. Email check (synchronized with firestore.rules isAdmin)
+  // 2. Verified email check (synchronized with firestore.rules isAdmin)
   if (user.email) {
     const email = user.email.toLowerCase().trim();
-    if (
-      email === "lwu100158@gmail.com" ||
-      email === "yifan.liu0808@gmail.com" ||
-      email === "admin@happi.com" ||
-      email === "admin@lifeora.com"
-    ) {
+    if (ADMIN_EMAILS.has(email)) {
       return true;
     }
   }
 
-  // 3. User ID check (in case user.id is email or admin UID)
+  // 3. Immutable admin ID check (in case user.id is an admin email)
   if (user.id) {
     const id = user.id.toLowerCase().trim();
     if (id === "lwu100158@gmail.com" || id === "yifan.liu0808@gmail.com") {
-      return true;
-    }
-  }
-
-  // 4. Username / handle check
-  if (user.username) {
-    const username = user.username.toLowerCase().trim().replace(/^@+/, "");
-    if (
-      username === "lwu100158@gmail.com" ||
-      username === "yifan.liu0808@gmail.com" ||
-      username === "lwu100158" ||
-      username === "yifan.liu0808" ||
-      username === "admin" ||
-      username === "ualbber_admin"
-    ) {
-      return true;
-    }
-  }
-
-  // 5. Display Name check
-  if (user.name) {
-    const name = user.name.toLowerCase().trim();
-    if (
-      name.includes("lwu100158") ||
-      name.includes("yifan.liu0808") ||
-      name.includes("ualbber 官方") ||
-      name.includes("官方帳號") ||
-      name.includes("官方帳號") ||
-      name === "管理員" ||
-      name === "admin"
-    ) {
       return true;
     }
   }
@@ -210,7 +208,7 @@ export function isReportProtectedTarget(
   if (target.isPage) return true;
 
   const idLower = (target.id || "").toLowerCase().trim();
-  if (idLower.startsWith("page_")) return true;
+  if (idLower.startsWith("page_") || idLower === "ualbber_ai_bot") return true;
 
   const handleLower = (target.username || target.handle || "")
     .toLowerCase()
@@ -227,8 +225,6 @@ export function isReportProtectedTarget(
 
   return checkIsAdmin({
     id: target.id,
-    name: target.name,
-    username: target.username || target.handle,
     email: target.email,
     isAdmin: target.isAdmin,
   });
@@ -267,28 +263,35 @@ export function sanitizeSafeUrl(
   return undefined;
 }
 
-function inferImageExtension(url: string, mimeType?: string): string {
+function inferMediaExtension(url: string, mimeType?: string, fallbackExt = "jpg"): string {
   const mime = (mimeType || "").toLowerCase();
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("quicktime")) return "mov";
+  if (mime.includes("ogg") && mime.startsWith("video/")) return "ogv";
   if (mime.includes("png")) return "png";
   if (mime.includes("webp")) return "webp";
   if (mime.includes("gif")) return "gif";
   if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
 
-  const dataMatch = url.match(/^data:image\/([a-zA-Z0-9+.-]+);/);
+  const dataMatch = url.match(/^data:(?:image|video)\/([a-zA-Z0-9+.-]+);/);
   if (dataMatch?.[1]) {
     const sub = dataMatch[1].toLowerCase();
     if (sub === "jpeg") return "jpg";
-    if (sub === "png" || sub === "webp" || sub === "gif" || sub === "jpg") return sub;
+    if (sub === "quicktime") return "mov";
+    if (["png", "webp", "gif", "jpg", "mp4", "webm", "mov", "m4v", "ogv"].includes(sub)) {
+      return sub;
+    }
   }
 
   const pathMatch = url.split("?")[0].match(/\.([a-zA-Z0-9]{2,5})$/);
   if (pathMatch?.[1]) {
     const ext = pathMatch[1].toLowerCase();
-    if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
+    if (["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov", "m4v", "ogv"].includes(ext)) {
       return ext === "jpeg" ? "jpg" : ext;
     }
   }
-  return "jpg";
+  return fallbackExt;
 }
 
 function triggerAnchorDownload(href: string, filename: string): void {
@@ -301,17 +304,21 @@ function triggerAnchorDownload(href: string, filename: string): void {
   document.body.removeChild(a);
 }
 
-export async function downloadImageFile(rawUrl: string, baseName = "feedback-image"): Promise<boolean> {
+export async function downloadImageFile(
+  rawUrl: string,
+  baseName = "feedback-image",
+  fallbackExt = "jpg"
+): Promise<boolean> {
   const safeUrl = sanitizeSafeUrl(rawUrl, true);
   if (!safeUrl) return false;
 
   const cleanedBase = baseName
     .replace(/[\\/:*?"<>|#\s]+/g, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, 60) || "feedback-image";
+    .slice(0, 60) || "feedback-media";
 
   const buildFilename = (mimeType?: string) => {
-    const ext = inferImageExtension(safeUrl, mimeType);
+    const ext = inferMediaExtension(safeUrl, mimeType, fallbackExt);
     return cleanedBase.toLowerCase().endsWith(`.${ext}`) ? cleanedBase : `${cleanedBase}.${ext}`;
   };
 
@@ -335,21 +342,21 @@ export async function downloadImageFile(rawUrl: string, baseName = "feedback-ima
   }
 }
 
+export const downloadMediaFile = downloadImageFile;
+
 export function checkIsGuest(user?: Partial<User> | { username?: string; id?: string; name?: string; isGuest?: boolean } | null): boolean {
   if (!user) return false;
   if (user.isGuest) return true;
-  const username = (user.username || "").toLowerCase();
-  const id = (user.id || "").toLowerCase();
-  const name = (user.name || "").toLowerCase();
+  const username = (user.username || "").toLowerCase().trim();
+  const id = (user.id || "").toLowerCase().trim();
+  const name = (user.name || "").trim();
   return (
     username === "guest" ||
     username === "ualbber_guest" ||
     id === "guest" ||
     id.startsWith("guest_") ||
     id.startsWith("u_guest_") ||
-    name === "訪客" ||
-    name.includes("訪客") ||
-    name.includes("guest")
+    name === "訪客"
   );
 }
 
@@ -481,11 +488,10 @@ export function resolveFriendUsers(
   let localUsers: User[] = [];
   if (!hasRealCloudUsers) {
     try {
-      const raw =
-        localStorage.getItem("ualbber_registered_users") ||
-        localStorage.getItem("happi_registered_users");
-      if (raw) {
-        localUsers = JSON.parse(raw) || [];
+      const raw = localStorage.getItem("ualbber_registered_users");
+      const parsed = safeJsonParse<User[]>(raw, []);
+      if (Array.isArray(parsed)) {
+        localUsers = parsed;
       }
     } catch {
       // ignore storage errors
@@ -609,8 +615,8 @@ export function detectPostLanguage(text: string): DetectedLanguage {
     return { code: "ru", name: "俄文", isTraditionalChinese: false };
   }
 
-  // 6. 越南文 (含特殊聲調拉丁字母)
-  if (/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(clean)) {
+  // 6. 越南文 (僅先比對越南文獨有字母 ăơưđ 及複合聲調，避免誤判法文/西班牙文重音字元)
+  if (/[ăơưđằắặẳẵầấậẩẫềếệểễồốộổỗờớợởỡừứựửữạảãẹẻẽịỉĩọỏõụủũỵỷỹ]/i.test(clean)) {
     return { code: "vi", name: "越南文", isTraditionalChinese: false };
   }
 
@@ -621,8 +627,8 @@ export function detectPostLanguage(text: string): DetectedLanguage {
   const latinCount = latinMatch ? latinMatch.length : 0;
 
   if (chineseCount > 0 && chineseCount >= latinCount * 0.3) {
-    // 檢測是否為簡體中文特徵字符
-    const simplifiedRegex = /[爱罢备笔毕边惨仓尝长彻陈衬称惩迟齿冲丑出处触词聪带单当档党导灯邓敌递颠点电垫钓调动栋冻斗读独吨夺堕儿尔矾范贩饭访纺放非废费纷氛坟奋愤风封丰冯缝抚复负妇附岗纲钢割格构沟购谷鼓顾关馆观惯广规归龟国过海孩汉号合轰后户护华画划话怀坏欢环还黄会秽荤获货击机积饥级极辑几夹家价驾坚监渐简见茧减键舰将讲降酱浇胶骄饺教阶皆节截借斤仅进尽京惊井景敬境净局纠举具惧据距剧决绝觉开凯慨刊看砍抗靠壳克客肯空孔控夸跨块宽框亏扩阔蜡来赖蓝栏兰阑览烂揽浪劳牢姥老乐勒累垒类冷礼历丽厉恋辽僚療嘹镣列劣烈林临淋灵龄令领岭琉硫留流刘柳六龙楼陋陆驴录乱轮伦仑罗逻螺箩落妈麻马玛买卖迈满曼慢芒猫毛么门们梦迷密觅免苗灭民敏名明命鸣磨蘑摩莫谋某木母亩目牟难喃男南囊闹脑挠闹内嫩能泥倪拟你年捻念娘酿鸟捏聂孽拧甯泞纽脓浓奴怒女暖疟挪诺殴欧爬帕怕拍排牌攀盘判盼庞旁胖抛庖袍跑炮胚陪培佩辔配喷盆砰烹碰批皮脾痞匹片偏篇漂票撇品贫频苹瓶萍坡泼颇迫破瓶迫仆扑铺葡莆普谱凄七期欺漆齐戚凄妻凄旗器鳍岂歧契气迁牵铅钱潜浅堑谴钳前欠枪腔強抢橇乔侨悄桥瞧巧撬切茄惬亲勤琴侵青倾轻氢晴清庆琼秋囚求仇球区驱屈岖屈曲蛆躯取娶龋圈全权诠劝券缺雀榷确群然燃冉染让饶娆扰热人忍认任仁刃韧日荣融绒冗柔肉辱乳入如儒软锐闰若撒洒萨腮赛伞散桑丧扫骚扫嗓瑟塞色森涩杀杉衫刹砂筛晒扇缮珊苫闪陕扇善伤商赏上尚裳稍捎烧梢勺少绍邵奢蛇捨舍慑涉社设摄申伸身呻神审渗升胜声绳圣盛甥剩尸师诗狮施十石时识实食蚀史使驶始试视市适士氏室世逝誓手守首寿兽售授受收手受獣狩殊树枢抒蔬输数术束述术鼠树竖数双水税顺顺说烁铄丝司私思撕思撕死四寺似嗣松耸送宋诵诉素肃俗宿诉酥酸蒜算损孙荪笋缩所索锁]/;
+    // 僅包含純簡體中文特徵字元（排除所有繁簡共用或繁體常用字）
+    const simplifiedRegex = /[爱罢备笔毕边宾补参惨仓苍层产长尝车彻陈衬称惩迟齿冲宠丑触词辞聪丛错达带单当党导灯邓敌递颠点电垫钓调动栋冻斗读独吨夺堕尔矾贩访纺飞废费纷氛坟奋愤风丰冯缝抚复负妇附岗纲钢沟购顾关馆观惯广规归龟国过汉号轰护华画话怀坏欢环还黄会秽荤获货击积饥级极辑夹驾坚监渐简见减键舰将讲降酱浇胶骄饺阶节仅进尽净纠举惧剧决绝觉开凯壳恳块宽亏扩阔来赖蓝栏兰阑览烂揽劳乐垒类礼历丽厉恋辽镣临灵龄领刘龙楼陆驴录乱轮伦仑罗逻箩妈马玛买卖迈满猫门们梦觅灭鸣谋亩难闹脑挠拟酿鸟聂拧纽脓浓殴欧盘庞抛赔喷飘贫频凭评泼颇铺谱齐迁牵铅钱潜浅堑谴钳枪抢乔侨桥惬亲倾轻氢庆琼区驱岖躯龋权诠劝让饶热认韧荣绒软锐闰萨赛伞丧扫骚涩杀刹筛缮闪陕伤赏烧绍慑设摄审渗声绳师诗狮识实蚀驶视兽枢输术竖双税顺说烁铄丝耸诵诉肃损孙荪笋缩锁个为书争亚亿从仪众伟传伪侠侣侥侦侧债偿储兑兴兹养冈册写军农况凉凑凛凤发现对时这谁吗学专东丢两严义乌习乡]/;
     if (simplifiedRegex.test(clean)) {
       return { code: "zh-CN", name: "簡體中文", isTraditionalChinese: false };
     }
@@ -642,6 +648,10 @@ export function detectPostLanguage(text: string): DetectedLanguage {
     // 西班牙文特徵
     if (/[ñáéíóú¿¡]/i.test(clean) || /\b(el|la|los|las|un|una|es|son|con|para|por)\b/i.test(clean)) {
       return { code: "es", name: "西班牙文", isTraditionalChinese: false };
+    }
+    // 其餘重音拉丁字元且有常見越南語詞彙才歸類越南文
+    if (/[àáâèéêìíòóôùúỳý]/i.test(clean) && /\b(tôi|bạn|của|và|là|không|được|cho|này)\b/i.test(clean)) {
+      return { code: "vi", name: "越南文", isTraditionalChinese: false };
     }
     return { code: "en", name: "英文", isTraditionalChinese: false };
   }

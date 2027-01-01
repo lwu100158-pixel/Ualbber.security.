@@ -1,10 +1,27 @@
+let sharedAudioCtx: AudioContext | null = null;
+
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof window.AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
 // Gentle notification sound synthesizer using Web Audio API
 export const playNotificationSound = () => {
   try {
-    const AudioContext = window.AudioContext || (window as unknown as { webkitAudioContext: typeof window.AudioContext }).webkitAudioContext;
-    if (!AudioContext) return;
-    
-    const ctx = new AudioContext();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+
     const now = ctx.currentTime;
 
     // Osc 1: Soft Bell
@@ -13,7 +30,7 @@ export const playNotificationSound = () => {
 
     osc1.type = "sine";
     osc1.frequency.setValueAtTime(523.25, now); // C5
-    osc1.frequency.exponentialRampToValueAtTime(1046.50, now + 0.12); // C6
+    osc1.frequency.exponentialRampToValueAtTime(1046.5, now + 0.12); // C6
 
     gain1.gain.setValueAtTime(0.15, now);
     gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);

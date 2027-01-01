@@ -7,6 +7,7 @@ import {
   Tag,
   Image as ImageIcon,
   Camera,
+  Video,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -32,9 +33,10 @@ import {
   subscribeFeedbackReplyTemplates,
 } from "../services/firestoreService";
 import { uploadFileToStorage } from "../lib/storageUpload";
-import { formatThreadsTime, downloadImageFile } from "../utils";
+import { formatThreadsTime, downloadImageFile, downloadMediaFile } from "../utils";
 import { showToast } from "../lib/appDialog";
 import { CameraCaptureModal } from "./CameraCaptureModal";
+import { backdropCloseHandlers } from "../lib/backdropClose";
 
 interface FeedbackChatModalProps {
   isOpen: boolean;
@@ -77,6 +79,7 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -160,23 +163,27 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
   };
 
   const uploadImageFile = async (file: File) => {
-    if (!file.type.startsWith("image/")) {
-      showToast("目前聊天頻道僅支援上傳圖片檔案。", "warning");
+    const isVideo = file.type.startsWith("video/");
+    const isImage = file.type.startsWith("image/");
+    if (!isImage && !isVideo) {
+      showToast("目前聊天頻道僅支援上傳圖片或影片檔案。", "warning");
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      showToast("圖片大小不可超過 5MB。", "warning");
+    const maxBytes = isVideo ? 50 * 1024 * 1024 : 5 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      showToast(isVideo ? "影片大小不可超過 50MB。" : "圖片大小不可超過 5MB。", "warning");
       return;
     }
 
     setIsUploadingImage(true);
     try {
-      const url = await uploadFileToStorage(file, "posts/attachments");
+      const folder = isVideo ? "posts/videos" : "posts/attachments";
+      const url = await uploadFileToStorage(file, folder);
       const msg: ChatMessage = {
-        id: `fbimg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `${isVideo ? "fbvid" : "fbimg"}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         senderId: currentUser.id,
         receiverId: isAdminView ? feedback.userId : "admin",
-        content: `[圖片] ${file.name}`,
+        content: isVideo ? `[影片] ${file.name}` : `[圖片] ${file.name}`,
         attachment: {
           name: file.name,
           url,
@@ -187,7 +194,7 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
       };
       await sendFeedbackChatMessageRtdb(feedback.id, feedback.userId, msg);
     } catch (err: any) {
-      showToast(err?.message || "圖片上傳失敗，請稍後再試。", "error");
+      showToast(err?.message || (isVideo ? "影片上傳失敗，請稍後再試。" : "圖片上傳失敗，請稍後再試。"), "error");
     } finally {
       setIsUploadingImage(false);
     }
@@ -225,7 +232,7 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
       aria-modal="true"
       aria-label="反饋專屬聊天頻道"
       className="fixed inset-0 z-[150] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 animate-fadeIn"
-      onClick={onClose}
+      {...backdropCloseHandlers(onClose)}
     >
       <div
         className="w-full h-full sm:h-[85vh] sm:max-w-xl bg-white sm:rounded-3xl shadow-2xl border border-slate-200/80 flex flex-col overflow-hidden"
@@ -321,6 +328,32 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
                   </div>
                 );
               })()}
+              {feedback.videos && feedback.videos.length > 0 && (() => {
+                const baseName = ticketNumber ? `feedback-${ticketNumber.replace(/^#/, "")}` : `feedback-${feedback.id.slice(-6)}`;
+                return (
+                  <div className="space-y-1.5 pt-1">
+                    {feedback.videos.map((vidUrl, i) => {
+                      const fileName = `${baseName}-video-${i + 1}`;
+                      return (
+                        <div key={i} className="relative rounded-xl overflow-hidden border border-slate-200 bg-black">
+                          <video src={vidUrl} controls playsInline preload="metadata" className="w-full max-h-48 object-contain" />
+                          {isAdminView && (
+                            <button
+                              type="button"
+                              onClick={() => downloadMediaFile(vidUrl, fileName, "mp4")}
+                              className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900/80 hover:bg-emerald-600 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                              title={`下載影片 ${i + 1}`}
+                            >
+                              <Download className="w-3 h-3" />
+                              下載
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <p className="text-[11px] text-slate-400 pt-1">
                 輸入訊息即可開始即時對話。
               </p>
@@ -395,6 +428,34 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
                         </button>
                       )}
                     </div>
+                  ) : msg.attachment?.url && msg.attachment.type.startsWith("video/") ? (
+                    <div className="relative group">
+                      <video
+                        src={msg.attachment.url}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="max-w-full max-h-60 rounded-xl bg-black"
+                      />
+                      {isAdminView && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            downloadMediaFile(
+                              msg.attachment!.url,
+                              msg.attachment!.name || `feedback-chat-video-${msg.id.slice(-6)}`,
+                              "mp4"
+                            );
+                          }}
+                          className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/75 hover:bg-emerald-600 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                          title="下載影片"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>下載影片</span>
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     msg.content
                   )}
@@ -454,6 +515,13 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
             onChange={handleUploadImage}
             className="hidden"
           />
+          <input
+            ref={videoInputRef}
+            type="file"
+            accept="video/*"
+            onChange={handleUploadImage}
+            className="hidden"
+          />
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -466,6 +534,17 @@ export const FeedbackChatModal: React.FC<FeedbackChatModalProps> = ({
             ) : (
               <ImageIcon className="w-4 h-4" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => videoInputRef.current?.click()}
+            disabled={isUploadingImage}
+            className="p-2.5 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            title="上傳影片（上限 50MB）"
+            aria-label="上傳影片"
+          >
+            <Video className="w-4 h-4" />
           </button>
 
           <button

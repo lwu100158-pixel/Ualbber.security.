@@ -40,7 +40,8 @@ import { MutedUserModal } from "./MutedUserModal";
 import { uploadFileToStorage } from "../lib/storageUpload";
 import { formatUploadLimitLabel, getPlanLimits, hasPlanTier } from "../lib/planConfig";
 import { getAuthHeaders } from "../lib/apiAuth";
-import { FileText, Wand2 } from "lucide-react";
+import { renderPairedInlineMarkdown } from "../lib/pairedMarkdown";
+import { FileText, Wand2, Eye } from "lucide-react";
 
 interface CreatePostPageProps {
   onBack: () => void;
@@ -130,6 +131,7 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
   const [attachments, setAttachments] = useState<AttachmentItem[]>(initialPost?.attachments || []);
   const [currentQuotedPost, setCurrentQuotedPost] = useState<Post | null>(quotedPost || null);
   const [isAiPolishing, setIsAiPolishing] = useState(false);
+  const [showFormatPreview, setShowFormatPreview] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   
   // Filter pages that current user owns or is an admin/editor of
@@ -1199,18 +1201,30 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
             </div>
           )}
 
-          {/* Hashtags preview */}
-          {currentHashtags.length > 0 && (
-            <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-slate-400 font-medium">偵測標籤：</span>
-              {currentHashtags.map((tag) => (
-                <span
-                  key={tag}
-                  className="bg-emerald-50 text-emerald-700 text-xs px-2 py-0.5 rounded-md font-medium border border-emerald-200"
-                >
-                  #{tag}
-                </span>
-              ))}
+          {/* Hashtags & Paired Markdown Format Preview */}
+          {(currentHashtags.length > 0 || showFormatPreview) && (
+            <div className="mt-2 pt-2 border-t border-slate-100 space-y-2">
+              {currentHashtags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400 font-medium">偵測標籤：</span>
+                  {currentHashtags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="bg-emerald-50 text-emerald-700 text-xs px-2 py-0.5 rounded-md font-medium border border-emerald-200"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {showFormatPreview && content.trim() && (
+                <div className="p-3 rounded-xl bg-slate-50/90 border border-slate-200/80 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  <div className="text-[10px] font-bold text-slate-400 mb-1">
+                    成對排版預覽（**加粗**・*斜體*・`代碼`・~~刪除線~~）
+                  </div>
+                  {renderPairedInlineMarkdown(content, {}, "compose-prev")}
+                </div>
+              )}
             </div>
           )}
 
@@ -1279,6 +1293,7 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
                         return;
                       }
                       setContent(String(data.result));
+                      setShowFormatPreview(true);
                       showToast("已完成語氣改寫！", "success");
                     } catch {
                       showToast("連線失敗，請稍後再試。", "error");
@@ -1322,6 +1337,7 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
                         return;
                       }
                       setContent(String(data.result));
+                      setShowFormatPreview(true);
                       showToast("已套用品牌風格潤飾！", "success");
                     } catch {
                       showToast("連線失敗，請稍後再試。", "error");
@@ -1338,6 +1354,21 @@ export const CreatePostPage: React.FC<CreatePostPageProps> = ({
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>品牌風格</span>
                 </button>
+
+                {content.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFormatPreview((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-colors cursor-pointer border ${
+                      showFormatPreview
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-white hover:bg-slate-50 text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{showFormatPreview ? "隱藏預覽" : "排版預覽"}</span>
+                  </button>
+                )}
               </div>
               <span className="text-[10px] font-bold text-slate-400">
                 單檔上限 {formatUploadLimitLabel(planLimits.postUploadLimitMb)}

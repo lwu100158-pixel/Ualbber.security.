@@ -44,6 +44,30 @@ interface NotificationsPageProps {
   onRejectFriendRequest?: (notif: Notification) => void;
 }
 
+function formatNotificationTime(dateStr: string): string {
+  if (!dateStr) return "";
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+
+  const now = new Date();
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+
+  const timeText = d.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  if (isToday) {
+    return timeText;
+  }
+
+  const yearPrefix = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}年` : "";
+  return `${yearPrefix}${d.getMonth() + 1}月${d.getDate()}日 ${timeText}`;
+}
+
 export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   notifications,
   currentUser,
@@ -212,7 +236,13 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                     </div>
                   )}
                   {n.type === "system" && (
-                    <div className="w-8 h-8 rounded-xl bg-slate-700 text-white flex items-center justify-center shadow-xs">
+                    <div
+                      className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shadow-xs ${
+                        /排程貼文/.test(n.title || "")
+                          ? "bg-emerald-500"
+                          : "bg-slate-700"
+                      }`}
+                    >
                       <CheckCircle2 className="w-4 h-4" />
                     </div>
                   )}
@@ -262,11 +292,11 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-start justify-between gap-2">
                     <h4 className="text-xs font-bold text-slate-800 leading-snug min-w-0 break-words">{n.title}</h4>
-                    <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0 mt-0.5">
-                      {new Date(n.createdAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                    <span
+                      className="text-[10px] text-slate-400 whitespace-nowrap shrink-0 mt-0.5"
+                      title={new Date(n.createdAt).toLocaleString("zh-TW")}
+                    >
+                      {formatNotificationTime(n.createdAt)}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">{n.message}</p>

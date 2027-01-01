@@ -321,38 +321,22 @@ export const OtherUserProfileModal: React.FC<OtherUserProfileModalProps> = ({
                 )}
             </div>
 
-            <div className="relative pt-2 flex items-start justify-between">
-              <div className="flex items-center gap-3.5 min-w-0">
-                {hasFrame ? (
-                  <div className={`p-[3px] rounded-[18px] shadow-md -mt-10 shrink-0 ${frame.ringClass}`}>
-                    <img
-                      src={avatarSrc}
-                      alt={effectiveProfile?.name || "用戶大頭貼"}
-                      className="w-16 h-16 rounded-2xl object-cover ring-2 ring-white bg-white"
-                    />
-                  </div>
-                ) : (
+            <div className="relative pt-2.5 flex items-start justify-between gap-3 mb-2.5 z-10">
+              {hasFrame ? (
+                <div className={`p-[3px] rounded-[18px] shadow-md -mt-12 shrink-0 ${frame.ringClass}`}>
                   <img
                     src={avatarSrc}
                     alt={effectiveProfile?.name || "用戶大頭貼"}
-                    className="w-16 h-16 rounded-2xl object-cover shrink-0 ring-4 ring-white shadow-md -mt-10"
+                    className="w-16 h-16 rounded-2xl object-cover ring-2 ring-white bg-white"
                   />
-                )}
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-base font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                    <span className="truncate max-w-full">{effectiveProfile?.name || "ualbber 會員"}</span>
-                    {isTargetAdmin && (
-                      <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" />
-                    )}
-                    <TierBadge user={effectiveProfile} showCreatorTag showVerifiedDateInline />
-                  </h3>
-                  {effectiveProfile?.username && (
-                    <p className="text-xs text-slate-400 mt-0.5 font-medium">
-                      @{effectiveProfile.username}
-                    </p>
-                  )}
                 </div>
-              </div>
+              ) : (
+                <img
+                  src={avatarSrc}
+                  alt={effectiveProfile?.name || "用戶大頭貼"}
+                  className="w-16 h-16 rounded-2xl object-cover shrink-0 ring-4 ring-white shadow-md -mt-12 bg-white"
+                />
+              )}
 
               {/* Main Action Button: Friend Request */}
               {!isSelf && (
@@ -360,40 +344,59 @@ export const OtherUserProfileModal: React.FC<OtherUserProfileModalProps> = ({
                   {isFriend ? (
                     <button
                       onClick={handleFriendAction}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-teal-50 text-teal-700 hover:bg-rose-50 hover:text-rose-600 transition-all cursor-pointer group"
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-teal-50 text-teal-700 hover:bg-rose-50 hover:text-rose-600 transition-all cursor-pointer group whitespace-nowrap"
                       title="點擊解除好友"
                     >
-                      <UserCheck2 className="w-3.5 h-3.5 text-teal-600 group-hover:hidden" />
-                      <UserX className="w-3.5 h-3.5 text-rose-500 hidden group-hover:inline" />
+                      <UserCheck2 className="w-3.5 h-3.5 text-teal-600 group-hover:hidden shrink-0" />
+                      <UserX className="w-3.5 h-3.5 text-rose-500 hidden group-hover:inline shrink-0" />
                       <span className="group-hover:hidden">已是好友</span>
                       <span className="hidden group-hover:inline">解除好友</span>
                     </button>
                   ) : isPendingSent ? (
                     <button
                       onClick={handleFriendAction}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-all cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-all cursor-pointer whitespace-nowrap"
                       title="點擊取消邀請"
                     >
-                      <Clock className="w-3.5 h-3.5 text-amber-600 animate-spin" />
+                      <Clock className="w-3.5 h-3.5 text-amber-600 animate-spin shrink-0" />
                       <span>已發送邀請</span>
                     </button>
                   ) : isPendingReceived ? (
-                    <div className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-1.5">
-                      <Users className="w-3.5 h-3.5 text-indigo-600" />
+                    <div className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-1.5 whitespace-nowrap">
+                      <Users className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                       <span>請至通知處理</span>
                     </div>
                   ) : (
                     <button
                       onClick={handleFriendAction}
-                      className="px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-600 text-white shadow-xs transition-all cursor-pointer active:scale-95"
+                      className="px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-600 text-white shadow-xs transition-all cursor-pointer active:scale-95 whitespace-nowrap"
                       title="發送好友邀請"
                     >
-                      <UserPlus className="w-3.5 h-3.5" />
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
                       <span>加為好友</span>
                     </button>
                   )}
                 </div>
               )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="text-base font-bold text-slate-800 break-words leading-snug">
+                  {effectiveProfile?.name || "ualbber 會員"}
+                </h3>
+                {isTargetAdmin && (
+                  <Crown className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" title="ualbber 官方管理員" />
+                )}
+              </div>
+              {effectiveProfile?.username && (
+                <p className="text-xs text-slate-400 font-medium">
+                  @{effectiveProfile.username}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <TierBadge user={effectiveProfile} showCreatorTag showVerifiedDateInline />
+              </div>
             </div>
 
             {/* Bio */}
